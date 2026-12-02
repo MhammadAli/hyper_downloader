@@ -6,7 +6,7 @@ A zero-cost serverless proxy that protects your API keys so you never ship secre
 
 1. Free **Cloudflare** account (`100,000` requests/day free).
 2. Free **Groq** API key from [console.groq.com](https://console.groq.com) (`whisper-large-v3` + fallback LLM).
-3. Optional free **Gemini** API key from [aistudio.google.com](https://aistudio.google.com) (`gemini-2.5-flash` for Arabic translation).
+3. Optional free **Gemini** API key from [aistudio.google.com](https://aistudio.google.com) (`gemini-3.5-flash-lite` for Arabic translation).
 
 ## Deploy in 4 Commands
 

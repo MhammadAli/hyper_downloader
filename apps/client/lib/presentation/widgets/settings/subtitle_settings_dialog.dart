@@ -3,8 +3,10 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hyper_download_client/domain/entities/subtitle_settings.dart';
 import 'package:hyper_download_client/presentation/cubits/subtitle_settings_cubit.dart';
 
-Future<void> showSubtitleSettingsDialog(BuildContext context) {
+Future<void> showSubtitleSettingsDialog(BuildContext context) async {
   final cubit = context.read<SubtitleSettingsCubit>();
+  await cubit.initialize();
+  if (!context.mounted) return;
   return showDialog<void>(
     context: context,
     builder: (dialogContext) => BlocProvider.value(

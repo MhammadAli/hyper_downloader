@@ -162,7 +162,7 @@ async function handleTranslate(request, env) {
 
   if (env.GEMINI_API_KEY) {
     const geminiResp = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
       {
         method: 'POST',
         headers: {
@@ -175,7 +175,6 @@ async function handleTranslate(request, env) {
             { role: 'user', parts: [{ text: JSON.stringify({ cues }) }] },
           ],
           generationConfig: {
-            temperature: 0.2,
             responseMimeType: 'application/json',
             responseSchema: {
               type: 'OBJECT',
@@ -200,14 +199,32 @@ async function handleTranslate(request, env) {
     );
 
     if (geminiResp.status === 429) {
-      return jsonResponse(
-        {
+      const retryAfter = geminiResp.headers.get('retry-after');
+      const upstream429Body = await geminiResp.text();
+      const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...CORS_HEADERS,
+        ...(retryAfter ? { 'Retry-After': retryAfter } : {}),
+      };
+      if (retryAfter || upstream429Body.toLowerCase().includes('try again in')) {
+        return new Response(
+          upstream429Body ||
+            JSON.stringify({
+              error: {
+                message: 'Rate limit reached on translation API. Try again shortly.',
+              },
+            }),
+          { status: 429, headers },
+        );
+      }
+      return new Response(
+        JSON.stringify({
           error: {
             message:
               'Daily free translation quota reached. Add your own free Gemini/Groq API key in Settings.',
           },
-        },
-        429,
+        }),
+        { status: 429, headers },
       );
     }
 
@@ -223,8 +240,13 @@ async function handleTranslate(request, env) {
     }
 
     const geminiJson = await geminiResp.json();
-    const outText =
-      geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '{"cues":[]}';
+    const parts = geminiJson?.candidates?.[0]?.content?.parts;
+    const outputPart = Array.isArray(parts)
+      ? parts.find((p) => !p?.thought && typeof p?.text === 'string' && p.text.trim()) ||
+        parts.find((p) => typeof p?.text === 'string' && p.text.trim())
+      : null;
+    const rawOut = outputPart?.text || '{"cues":[]}';
+    const outText = extractJsonObject(rawOut);
     return new Response(outText, {
       status: 200,
       headers: {
@@ -235,40 +257,105 @@ async function handleTranslate(request, env) {
   }
 
   if (env.GROQ_API_KEY) {
-    const groqResp = await fetch(
-      'https://api.groq.com/openai/v1/chat/completions',
-      {
+    const postGroqChat = (useStructuredSchema) =>
+      fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${env.GROQ_API_KEY}`,
         },
         body: JSON.stringify({
-          model: 'llama-3.3-70b-versatile',
+          model: 'openai/gpt-oss-120b',
           temperature: 0.2,
-          response_format: { type: 'json_object' },
+          max_completion_tokens: 2500,
+          reasoning_effort: 'low',
+          include_reasoning: false,
+          ...(useStructuredSchema
+            ? {
+                response_format: {
+                  type: 'json_schema',
+                  json_schema: {
+                    name: 'subtitle_translation',
+                    strict: true,
+                    schema: {
+                      type: 'object',
+                      properties: {
+                        cues: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              index: { type: 'integer' },
+                              text: { type: 'string' },
+                            },
+                            required: ['index', 'text'],
+                            additionalProperties: false,
+                          },
+                        },
+                      },
+                      required: ['cues'],
+                      additionalProperties: false,
+                    },
+                  },
+                },
+              }
+            : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: JSON.stringify({ cues }) },
           ],
         }),
-      },
-    );
+      });
+
+    let groqResp = await postGroqChat(true);
+    let errText = '';
+    if (groqResp.status === 400) {
+      errText = await groqResp.text();
+      const lowerErr = errText.toLowerCase();
+      if (
+        lowerErr.includes('json_validate_failed') ||
+        lowerErr.includes('failed to generate json') ||
+        lowerErr.includes('failed_generation')
+      ) {
+        groqResp = await postGroqChat(false);
+        errText = '';
+      }
+    }
 
     if (groqResp.status === 429) {
-      return jsonResponse(
-        {
+      const retryAfter = groqResp.headers.get('retry-after');
+      const upstream429Body = await groqResp.text();
+      const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...CORS_HEADERS,
+        ...(retryAfter ? { 'Retry-After': retryAfter } : {}),
+      };
+      if (retryAfter || upstream429Body.toLowerCase().includes('try again in')) {
+        return new Response(
+          upstream429Body ||
+            JSON.stringify({
+              error: {
+                message: 'Rate limit reached on translation API. Try again shortly.',
+              },
+            }),
+          { status: 429, headers },
+        );
+      }
+      return new Response(
+        JSON.stringify({
           error: {
             message:
               'Daily free translation quota reached. Add your own free API key in Settings.',
           },
-        },
-        429,
+        }),
+        { status: 429, headers },
       );
     }
 
     if (!groqResp.ok) {
-      const errText = await groqResp.text();
+      if (!errText) {
+        errText = await groqResp.text();
+      }
       return new Response(errText, {
         status: groqResp.status,
         headers: {
@@ -279,7 +366,8 @@ async function handleTranslate(request, env) {
     }
 
     const groqJson = await groqResp.json();
-    const outText = groqJson?.choices?.[0]?.message?.content || '{"cues":[]}';
+    const rawOut = groqJson?.choices?.[0]?.message?.content || '{"cues":[]}';
+    const outText = extractJsonObject(rawOut);
     return new Response(outText, {
       status: 200,
       headers: {
@@ -297,4 +385,22 @@ async function handleTranslate(request, env) {
     },
     500,
   );
+}
+
+function extractJsonObject(raw) {
+  let text = String(raw || '').trim();
+  if (text.startsWith('```')) {
+    const lines = text.split(/\r?\n/);
+    if (lines.length >= 2 && lines[lines.length - 1].trim().startsWith('```')) {
+      text = lines.slice(1, -1).join('\n').trim();
+    }
+  }
+  if (!text.startsWith('{') || !text.endsWith('}')) {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      text = text.slice(start, end + 1).trim();
+    }
+  }
+  return text || '{"cues":[]}';
 }

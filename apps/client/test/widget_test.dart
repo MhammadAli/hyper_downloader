@@ -873,4 +873,52 @@ void main() {
     expect(settingsRepo.current.customGroqApiKey, 'gsk_user_key');
     expect(settingsRepo.current.customGeminiApiKey, 'AIza_user_key');
   });
+
+  testWidgets('SubtitleSettingsDialog loads pre-saved Groq and Gemini keys on launch', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final inspectRepo = _TestInspectionRepo();
+    final sessionRepo = _TestSessionRepo();
+    final singleRepo = _TestSingleDownloadRepo();
+    final playlistRepo = _TestPlaylistDownloadRepo();
+    final launcher = _TestFileLauncher();
+    final settingsRepo = _TestSubtitleSettingsRepo()
+      ..current = const SubtitleSettings(
+        enginePreference: SubtitleEnginePreference.cloud,
+        useCustomApiKeys: true,
+        customGroqApiKey: 'gsk_persisted',
+        customGeminiApiKey: 'AIza_persisted',
+      );
+    addTearDown(() async {
+      await singleRepo.controller.close();
+      await playlistRepo.progressController.close();
+      await playlistRepo.sizeController.close();
+    });
+
+    await _pumpApp(
+      tester,
+      isAndroidOverride: false,
+      inspectRepo: inspectRepo,
+      sessionRepo: sessionRepo,
+      singleRepo: singleRepo,
+      playlistRepo: playlistRepo,
+      launcher: launcher,
+      subtitleSettingsRepositoryOverride: settingsRepo,
+    );
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+
+    final groqField = tester.widget<TextField>(
+      find.byKey(const Key('groq_api_key_field')),
+    );
+    final geminiField = tester.widget<TextField>(
+      find.byKey(const Key('gemini_api_key_field')),
+    );
+    expect(groqField.controller?.text, 'gsk_persisted');
+    expect(geminiField.controller?.text, 'AIza_persisted');
+  });
 }

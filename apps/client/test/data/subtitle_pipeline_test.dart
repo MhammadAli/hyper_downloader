@@ -407,6 +407,7 @@ void main() {
       String? lastAuthHeader;
       String? lastGeminiKeyHeader;
       String? lastPromptBody;
+      Map<String, dynamic>? lastGroqChatBody;
 
       server.listen((req) async {
         final bodyBytes = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
@@ -439,15 +440,20 @@ void main() {
           return;
         }
 
-        if (req.uri.path == '/models/gemini-2.5-flash:generateContent') {
+        if (req.uri.path == '/models/gemini-3.5-flash-lite:generateContent') {
           lastGeminiKeyHeader = req.headers.value('x-goog-api-key');
           lastPromptBody = bodyStr;
+          final parsedReq = jsonDecode(bodyStr) as Map<String, dynamic>;
+          final genConfig =
+              parsedReq['generationConfig'] as Map<String, dynamic>;
+          expect(genConfig.containsKey('temperature'), isFalse);
           req.response.statusCode = 200;
           req.response.write(jsonEncode({
             'candidates': [
               {
                 'content': {
                   'parts': [
+                    {'thought': true, 'text': 'Translating into MSA...'},
                     {
                       'text': jsonEncode({
                         'cues': [
@@ -465,6 +471,7 @@ void main() {
         }
 
         if (req.uri.path == '/chat/completions') {
+          lastGroqChatBody = jsonDecode(bodyStr) as Map<String, dynamic>;
           req.response.statusCode = 200;
           req.response.write(jsonEncode({
             'choices': [
@@ -542,6 +549,14 @@ void main() {
         cancelSignal: Completer<void>().future,
       );
       expect(translatedEg.cues.first.text, 'اعمل API نظيف');
+      expect(lastGroqChatBody?['model'], 'openai/gpt-oss-120b');
+      expect(lastGroqChatBody?['max_completion_tokens'], 2500);
+      expect(lastGroqChatBody?['reasoning_effort'], 'low');
+      expect(lastGroqChatBody?['include_reasoning'], isFalse);
+      expect(lastGroqChatBody?.containsKey('reasoning_format'), isFalse);
+      final respFormat = lastGroqChatBody?['response_format'] as Map?;
+      expect(respFormat?['type'], 'json_schema');
+      expect((respFormat?['json_schema'] as Map?)?['strict'], isTrue);
 
       // Graceful 429 handling.
       return429 = true;
@@ -556,5 +571,288 @@ void main() {
         throwsA(isA<ProcessExecutionException>()),
       );
     });
+
+    test(
+      'retries Groq 400 json_validate_failed without schema and splits failing batches',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        final recordedRequests = <Map<String, dynamic>>[];
+
+        server.listen((req) async {
+          final bodyBytes = await req.fold<List<int>>(
+            <int>[],
+            (a, b) => a..addAll(b),
+          );
+          final bodyStr = utf8.decode(bodyBytes, allowMalformed: true);
+          if (req.uri.path != '/chat/completions') {
+            req.response.statusCode = 404;
+            await req.response.close();
+            return;
+          }
+
+          final bodyJson = jsonDecode(bodyStr) as Map<String, dynamic>;
+          recordedRequests.add(bodyJson);
+
+          final messages = bodyJson['messages'] as List;
+          final userPayload =
+              jsonDecode((messages.last as Map)['content'] as String)
+                  as Map<String, dynamic>;
+          final cues = (userPayload['cues'] as List)
+              .cast<Map<String, dynamic>>();
+
+          // Case A (single cue): first schema attempt returns 400 json_validate_failed;
+          // retry without response_format returns JSON wrapped in prose/fences.
+          if (cues.length == 1 && bodyJson.containsKey('response_format')) {
+            req.response.statusCode = 400;
+            req.response.write(
+              jsonEncode({
+                'error': {
+                  'code': 'json_validate_failed',
+                  'message':
+                      "Failed to generate JSON. Please adjust your prompt. See 'failed_generation' for more details.",
+                },
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+
+          if (cues.length == 1) {
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content':
+                          'Here is the JSON:\n```json\n${jsonEncode({
+                            'cues': [
+                              {'index': cues.first['index'], 'text': 'تمت الترجمة بنجاح'},
+                            ],
+                          })}\n```',
+                    },
+                  },
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+
+          // Case B (10-cue batch): reject >5 cues with malformed JSON to trigger 5+5 split.
+          if (cues.length > 5) {
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': '{"cues": [{"index": 1'},
+                  },
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+
+          req.response.statusCode = 200;
+          req.response.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content': jsonEncode({
+                      'cues': [
+                        for (final cue in cues)
+                          {'index': cue['index'], 'text': 'ترجمة ${cue['index']}'},
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+          );
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://127.0.0.1:${server.port}';
+        final api = CloudSubtitleApiDataSource(groqBaseUrl: baseUrl);
+        const settings = SubtitleSettings(
+          enginePreference: SubtitleEnginePreference.cloud,
+          useCustomApiKeys: true,
+          customGroqApiKey: 'gsk_demo',
+        );
+
+        // Verify Case A: 400 json_validate_failed -> retry without response_format -> extracted JSON.
+        const singleCueTrack = SubtitleTrack(
+          detectedLanguage: 'en',
+          cues: [SubtitleCue(index: 1, startMs: 0, endMs: 1000, text: 'Hello')],
+        );
+        final caseAResult = await api.translateTrack(
+          track: singleCueTrack,
+          settings: settings,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(caseAResult.cues.single.text, 'تمت الترجمة بنجاح');
+        expect(recordedRequests, hasLength(2));
+        expect(recordedRequests[0].containsKey('response_format'), isTrue);
+        expect(recordedRequests[1].containsKey('response_format'), isFalse);
+
+        // Verify Case B: 10 cues fail JSON parsing -> auto-splits into 5 + 5.
+        recordedRequests.clear();
+        final tenCueTrack = SubtitleTrack(
+          detectedLanguage: 'en',
+          cues: [
+            for (var i = 1; i <= 10; i++)
+              SubtitleCue(
+                index: i,
+                startMs: (i - 1) * 1000,
+                endMs: i * 1000,
+                text: 'Line $i',
+              ),
+          ],
+        );
+        final caseBResult = await api.translateTrack(
+          track: tenCueTrack,
+          settings: settings,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(caseBResult.cues, hasLength(10));
+        for (var i = 0; i < 10; i++) {
+          expect(caseBResult.cues[i].text, 'ترجمة ${i + 1}');
+        }
+        expect(recordedRequests, hasLength(3));
+      },
+    );
+
+    test(
+      'waits and retries per-minute 429 rate limits but fails fast on daily quota',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        var mode = 'tpm_then_ok';
+        var tpmAttemptCount = 0;
+
+        server.listen((req) async {
+          await req.drain<void>();
+          if (req.uri.path != '/chat/completions') {
+            req.response.statusCode = 404;
+            await req.response.close();
+            return;
+          }
+
+          if (mode == 'tpm_then_ok') {
+            tpmAttemptCount++;
+            if (tpmAttemptCount == 1) {
+              req.response.statusCode = 429;
+              req.response.headers.set('Retry-After', '7');
+              req.response.write(
+                jsonEncode({
+                  'error': {
+                    'message':
+                        'Rate limit reached for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Used 7500, Requested 1200. Please try again in 7s.',
+                  },
+                }),
+              );
+              await req.response.close();
+              return;
+            }
+
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': jsonEncode({
+                        'cues': [
+                          {'index': 1, 'text': 'أهلاً بكم'},
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+
+          req.response.statusCode = 429;
+          req.response.write(
+            jsonEncode({
+              'error': {
+                'message':
+                    'Rate limit reached for model `openai/gpt-oss-120b` on tokens per day (TPD): Limit 200000, Used 200000.',
+              },
+            }),
+          );
+          await req.response.close();
+        });
+
+        final waitedDurations = <Duration>[];
+        final progressMessages = <String>[];
+        final baseUrl = 'http://127.0.0.1:${server.port}';
+        final api = CloudSubtitleApiDataSource(
+          groqBaseUrl: baseUrl,
+          delayHandler: (duration, _) async {
+            waitedDurations.add(duration);
+          },
+        );
+        const settings = SubtitleSettings(
+          enginePreference: SubtitleEnginePreference.cloud,
+          useCustomApiKeys: true,
+          customGroqApiKey: 'gsk_demo',
+        );
+        const track = SubtitleTrack(
+          detectedLanguage: 'en',
+          cues: [SubtitleCue(index: 1, startMs: 0, endMs: 1000, text: 'Welcome')],
+        );
+
+        // Case A: Per-minute TPM 429 with Retry-After: 7 -> waits 8s, notifies UI, retries cleanly.
+        final translated = await api.translateTrack(
+          track: track,
+          settings: settings,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+          onProgress: (_, message) => progressMessages.add(message),
+        );
+        expect(translated.cues.single.text, 'أهلاً بكم');
+        expect(waitedDurations, <Duration>[const Duration(seconds: 8)]);
+        expect(
+          progressMessages.any((m) => m.contains('waiting 8s')),
+          isTrue,
+        );
+
+        // Case B: Daily TPD 429 -> fails fast with zero waits.
+        mode = 'tpd';
+        waitedDurations.clear();
+        await expectLater(
+          () => api.translateTrack(
+            track: track,
+            settings: settings,
+            style: SubtitleTranslationStyle.standardArabic,
+            isCancelRequested: () => false,
+            cancelSignal: Completer<void>().future,
+          ),
+          throwsA(
+            isA<ProcessExecutionException>().having(
+              (e) => e.message,
+              'message',
+              contains('Daily free token quota reached'),
+            ),
+          ),
+        );
+        expect(waitedDurations, isEmpty);
+      },
+    );
   });
 }

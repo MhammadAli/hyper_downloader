@@ -12,7 +12,7 @@ import 'package:hyper_download_client/domain/repositories/subtitle_settings_repo
 import 'package:hyper_download_client/domain/services/subtitle_translator.dart';
 
 /// Pure `dart:io` HTTP client for cloud transcription (Groq `whisper-large-v3` or Proxy)
-/// and Arabic subtitle translation (Gemini 2.5 Flash, Groq LLM, or Proxy).
+/// and Arabic subtitle translation (Gemini 3.5 Flash-Lite, Groq LLM, or Proxy).
 class CloudSubtitleApiDataSource {
   static const String defaultGroqBaseUrl = 'https://api.groq.com/openai/v1';
   static const String defaultGeminiBaseUrl =
@@ -21,11 +21,14 @@ class CloudSubtitleApiDataSource {
   final String groqBaseUrl;
   final String geminiBaseUrl;
   final HttpClient Function()? httpClientFactory;
+  final Future<void> Function(Duration duration, Future<void> cancelSignal)?
+  delayHandler;
 
   const CloudSubtitleApiDataSource({
     this.groqBaseUrl = defaultGroqBaseUrl,
     this.geminiBaseUrl = defaultGeminiBaseUrl,
     this.httpClientFactory,
+    this.delayHandler,
   });
 
   Future<SubtitleTrack> transcribeAudio({
@@ -131,7 +134,7 @@ class CloudSubtitleApiDataSource {
       );
     }
 
-    const batchSize = 30;
+    const batchSize = 20;
     final totalCues = track.cues.length;
     final totalBatches = (totalCues / batchSize).ceil();
     final translatedTextByIndex = <int, String>{};
@@ -154,7 +157,7 @@ class CloudSubtitleApiDataSource {
         'Translating subtitles to $styleLabel (${batchIdx + 1}/$totalBatches)...',
       );
 
-      final translatedBatch = await _translateBatch(
+      final translatedBatch = await _translateBatchResilient(
         cues: batch,
         sourceLanguage: track.detectedLanguage,
         settings: settings,
@@ -162,6 +165,12 @@ class CloudSubtitleApiDataSource {
         keepTechTermsInEnglish: keepTechTermsInEnglish,
         isCancelRequested: isCancelRequested,
         cancelSignal: cancelSignal,
+        onRateLimitWait: (waitSeconds) {
+          onProgress?.call(
+            batchIdx / totalBatches,
+            'Rate limit reached — waiting ${waitSeconds}s before continuing batch ${batchIdx + 1}/$totalBatches...',
+          );
+        },
       );
 
       translatedTextByIndex.addAll(translatedBatch);
@@ -189,6 +198,67 @@ class CloudSubtitleApiDataSource {
     );
   }
 
+  Future<Map<int, String>> _translateBatchResilient({
+    required List<SubtitleCue> cues,
+    required String? sourceLanguage,
+    required SubtitleSettings settings,
+    required SubtitleTranslationStyle style,
+    required bool keepTechTermsInEnglish,
+    required bool Function() isCancelRequested,
+    required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
+  }) async {
+    try {
+      return await _translateBatch(
+        cues: cues,
+        sourceLanguage: sourceLanguage,
+        settings: settings,
+        style: style,
+        keepTechTermsInEnglish: keepTechTermsInEnglish,
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
+      );
+    } on ParseException {
+      if (isCancelRequested() || cues.length <= 5) rethrow;
+    } on ProcessExecutionException catch (err) {
+      if (isCancelRequested() ||
+          cues.length <= 5 ||
+          !_isSplitEligibleJsonFailure(err)) {
+        rethrow;
+      }
+    }
+
+    final mid = cues.length ~/ 2;
+    final firstHalf = await _translateBatchResilient(
+      cues: cues.sublist(0, mid),
+      sourceLanguage: sourceLanguage,
+      settings: settings,
+      style: style,
+      keepTechTermsInEnglish: keepTechTermsInEnglish,
+      isCancelRequested: isCancelRequested,
+      cancelSignal: cancelSignal,
+      onRateLimitWait: onRateLimitWait,
+    );
+    final secondHalf = await _translateBatchResilient(
+      cues: cues.sublist(mid),
+      sourceLanguage: sourceLanguage,
+      settings: settings,
+      style: style,
+      keepTechTermsInEnglish: keepTechTermsInEnglish,
+      isCancelRequested: isCancelRequested,
+      cancelSignal: cancelSignal,
+      onRateLimitWait: onRateLimitWait,
+    );
+    return <int, String>{...firstHalf, ...secondHalf};
+  }
+
+  static bool _isSplitEligibleJsonFailure(ProcessExecutionException err) {
+    if (err.exitCode != 400) return false;
+    final lower = err.message.toLowerCase();
+    return lower.contains('json') || lower.contains('failed_generation');
+  }
+
   Future<Map<int, String>> _translateBatch({
     required List<SubtitleCue> cues,
     required String? sourceLanguage,
@@ -197,6 +267,7 @@ class CloudSubtitleApiDataSource {
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
     required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
   }) async {
     final payloadCues = cues
         .map((c) => {'index': c.index, 'text': c.text})
@@ -211,6 +282,7 @@ class CloudSubtitleApiDataSource {
         keepTechTermsInEnglish: keepTechTermsInEnglish,
         isCancelRequested: isCancelRequested,
         cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
       );
     }
 
@@ -223,6 +295,7 @@ class CloudSubtitleApiDataSource {
         keepTechTermsInEnglish: keepTechTermsInEnglish,
         isCancelRequested: isCancelRequested,
         cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
       );
     }
 
@@ -234,6 +307,7 @@ class CloudSubtitleApiDataSource {
       keepTechTermsInEnglish: keepTechTermsInEnglish,
       isCancelRequested: isCancelRequested,
       cancelSignal: cancelSignal,
+      onRateLimitWait: onRateLimitWait,
     );
   }
 
@@ -245,9 +319,10 @@ class CloudSubtitleApiDataSource {
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
     required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
   }) async {
     final uri = Uri.parse(
-      _joinUrl(geminiBaseUrl, '/models/gemini-2.5-flash:generateContent'),
+      _joinUrl(geminiBaseUrl, '/models/gemini-3.5-flash-lite:generateContent'),
     );
     final systemPrompt = buildTranslationSystemPrompt(
       style: style,
@@ -271,7 +346,6 @@ class CloudSubtitleApiDataSource {
         },
       ],
       'generationConfig': {
-        'temperature': 0.2,
         'responseMimeType': 'application/json',
         'responseSchema': {
           'type': 'OBJECT',
@@ -293,13 +367,18 @@ class CloudSubtitleApiDataSource {
       },
     });
 
-    final response = await _sendPost(
-      uri: uri,
-      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
-      bodyBytes: utf8.encode(requestBody),
-      timeout: const Duration(seconds: 90),
+    final response = await _postWithRateLimitRetry(
+      sendAttempt: () => _sendPost(
+        uri: uri,
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
+        bodyBytes: utf8.encode(requestBody),
+        timeout: const Duration(seconds: 90),
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+      ),
       isCancelRequested: isCancelRequested,
       cancelSignal: cancelSignal,
+      onRateLimitWait: onRateLimitWait,
     );
 
     _throwIfHttpError(
@@ -316,10 +395,25 @@ class CloudSubtitleApiDataSource {
     final firstCandidate = candidates.first;
     final content = firstCandidate is Map ? firstCandidate['content'] : null;
     final parts = content is Map ? content['parts'] : null;
-    final firstText =
-        (parts is List && parts.isNotEmpty && parts.first is Map)
-        ? parts.first['text']?.toString()
-        : null;
+    String? firstText;
+    if (parts is List) {
+      for (final part in parts) {
+        if (part is! Map) continue;
+        if (part['thought'] == true) continue;
+        final candidateText = part['text']?.toString();
+        if (candidateText != null && candidateText.trim().isNotEmpty) {
+          firstText = candidateText;
+          break;
+        }
+      }
+      firstText ??= parts
+          .whereType<Map>()
+          .map((p) => p['text']?.toString())
+          .lastWhere(
+            (t) => t != null && t.trim().isNotEmpty,
+            orElse: () => null,
+          );
+    }
     if (firstText == null || firstText.trim().isEmpty) {
       throw const ParseException('Gemini returned an empty translation payload.');
     }
@@ -334,6 +428,7 @@ class CloudSubtitleApiDataSource {
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
     required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
   }) async {
     final uri = Uri.parse(_joinUrl(groqBaseUrl, '/chat/completions'));
     final systemPrompt = buildTranslationSystemPrompt(
@@ -342,27 +437,36 @@ class CloudSubtitleApiDataSource {
       sourceLanguage: sourceLanguage,
     );
 
-    final requestBody = jsonEncode({
-      'model': 'llama-3.3-70b-versatile',
-      'temperature': 0.2,
-      'response_format': {'type': 'json_object'},
-      'messages': [
-        {'role': 'system', 'content': systemPrompt},
-        {'role': 'user', 'content': jsonEncode({'cues': payloadCues})},
-      ],
-    });
+    Future<_HttpResponse> postChat({required bool useStructuredSchema}) {
+      final requestBody = _buildGroqChatRequestBody(
+        systemPrompt: systemPrompt,
+        payloadCues: payloadCues,
+        useStructuredSchema: useStructuredSchema,
+      );
+      return _postWithRateLimitRetry(
+        sendAttempt: () => _sendPost(
+          uri: uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $apiKey',
+          },
+          bodyBytes: utf8.encode(requestBody),
+          timeout: const Duration(seconds: 90),
+          isCancelRequested: isCancelRequested,
+          cancelSignal: cancelSignal,
+        ),
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
+      );
+    }
 
-    final response = await _sendPost(
-      uri: uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $apiKey',
-      },
-      bodyBytes: utf8.encode(requestBody),
-      timeout: const Duration(seconds: 90),
-      isCancelRequested: isCancelRequested,
-      cancelSignal: cancelSignal,
-    );
+    var response = await postChat(useStructuredSchema: true);
+    if (response.statusCode == 400 &&
+        _isGroqJsonValidationError(response.body) &&
+        !isCancelRequested()) {
+      response = await postChat(useStructuredSchema: false);
+    }
 
     _throwIfHttpError(
       response,
@@ -384,6 +488,58 @@ class CloudSubtitleApiDataSource {
     return _parseTranslatedCuesJson(contentText);
   }
 
+  static String _buildGroqChatRequestBody({
+    required String systemPrompt,
+    required List<Map<String, Object>> payloadCues,
+    required bool useStructuredSchema,
+  }) {
+    return jsonEncode({
+      'model': 'openai/gpt-oss-120b',
+      'temperature': 0.2,
+      'max_completion_tokens': 2500,
+      'reasoning_effort': 'low',
+      'include_reasoning': false,
+      if (useStructuredSchema)
+        'response_format': {
+          'type': 'json_schema',
+          'json_schema': {
+            'name': 'subtitle_translation',
+            'strict': true,
+            'schema': {
+              'type': 'object',
+              'properties': {
+                'cues': {
+                  'type': 'array',
+                  'items': {
+                    'type': 'object',
+                    'properties': {
+                      'index': {'type': 'integer'},
+                      'text': {'type': 'string'},
+                    },
+                    'required': ['index', 'text'],
+                    'additionalProperties': false,
+                  },
+                },
+              },
+              'required': ['cues'],
+              'additionalProperties': false,
+            },
+          },
+        },
+      'messages': [
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': jsonEncode({'cues': payloadCues})},
+      ],
+    });
+  }
+
+  static bool _isGroqJsonValidationError(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('json_validate_failed') ||
+        lower.contains('failed to generate json') ||
+        lower.contains('failed_generation');
+  }
+
   Future<Map<int, String>> _translateViaProxy({
     required List<Map<String, Object>> payloadCues,
     required String? sourceLanguage,
@@ -392,6 +548,7 @@ class CloudSubtitleApiDataSource {
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
     required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
   }) async {
     final uri = Uri.parse(_joinUrl(proxyBaseUrl, '/v1/translate'));
     final requestBody = jsonEncode({
@@ -404,13 +561,18 @@ class CloudSubtitleApiDataSource {
       'cues': payloadCues,
     });
 
-    final response = await _sendPost(
-      uri: uri,
-      headers: {'Content-Type': 'application/json'},
-      bodyBytes: utf8.encode(requestBody),
-      timeout: const Duration(seconds: 90),
+    final response = await _postWithRateLimitRetry(
+      sendAttempt: () => _sendPost(
+        uri: uri,
+        headers: {'Content-Type': 'application/json'},
+        bodyBytes: utf8.encode(requestBody),
+        timeout: const Duration(seconds: 90),
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+      ),
       isCancelRequested: isCancelRequested,
       cancelSignal: cancelSignal,
+      onRateLimitWait: onRateLimitWait,
     );
 
     _throwIfHttpError(
@@ -447,7 +609,7 @@ class CloudSubtitleApiDataSource {
   }
 
   static Map<int, String> _parseTranslatedCuesJson(String rawText) {
-    final cleaned = _stripMarkdownCodeFences(rawText);
+    final cleaned = _extractJsonObject(_stripMarkdownCodeFences(rawText));
     final decoded = _decodeJsonMap(cleaned, 'Translation JSON');
     final rawCues = decoded['cues'];
     if (rawCues is! List) {
@@ -478,6 +640,19 @@ class CloudSubtitleApiDataSource {
     final lines = trimmed.split(RegExp(r'\r?\n'));
     if (lines.length >= 2 && lines.last.trim().startsWith('```')) {
       return lines.sublist(1, lines.length - 1).join('\n').trim();
+    }
+    return trimmed;
+  }
+
+  static String _extractJsonObject(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      return trimmed;
+    }
+    final start = trimmed.indexOf('{');
+    final end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return trimmed.substring(start, end + 1).trim();
     }
     return trimmed;
   }
@@ -538,7 +713,11 @@ class CloudSubtitleApiDataSource {
           .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk))
           .timeout(timeout);
       final responseBody = utf8.decode(responseBytes, allowMalformed: true);
-      return _HttpResponse(statusCode: response.statusCode, body: responseBody);
+      return _HttpResponse(
+        statusCode: response.statusCode,
+        body: responseBody,
+        retryAfterHeader: response.headers.value('retry-after'),
+      );
     } on TimeoutException {
       if (isCancelRequested()) {
         throw const ProcessExecutionException('Stopped by user');
@@ -565,6 +744,92 @@ class CloudSubtitleApiDataSource {
     }
   }
 
+  Future<_HttpResponse> _postWithRateLimitRetry({
+    required Future<_HttpResponse> Function() sendAttempt,
+    required bool Function() isCancelRequested,
+    required Future<void> cancelSignal,
+    void Function(int waitSeconds)? onRateLimitWait,
+  }) async {
+    const maxRetries = 3;
+    var response = await sendAttempt();
+    for (var attempt = 0; attempt < maxRetries; attempt++) {
+      if (response.statusCode != 429 || isCancelRequested()) {
+        return response;
+      }
+      final waitSeconds = _parseRateLimitWaitSeconds(response, attempt);
+      if (waitSeconds == null) {
+        return response;
+      }
+      onRateLimitWait?.call(waitSeconds);
+      final waitDuration = Duration(seconds: waitSeconds);
+      if (delayHandler != null) {
+        await delayHandler!(waitDuration, cancelSignal);
+      } else {
+        await _defaultCancelableDelay(waitDuration, cancelSignal);
+      }
+      if (isCancelRequested()) {
+        throw const ProcessExecutionException('Stopped by user');
+      }
+      response = await sendAttempt();
+    }
+    return response;
+  }
+
+  static Future<void> _defaultCancelableDelay(
+    Duration duration,
+    Future<void> cancelSignal,
+  ) {
+    return Future.any<void>(<Future<void>>[
+      Future<void>.delayed(duration),
+      cancelSignal,
+    ]);
+  }
+
+  static bool _isDailyQuotaError(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('per day') ||
+        lower.contains('(tpd)') ||
+        lower.contains('(rpd)') ||
+        lower.contains('daily');
+  }
+
+  static int? _parseRateLimitWaitSeconds(_HttpResponse response, int attempt) {
+    if (_isDailyQuotaError(response.body)) {
+      return null;
+    }
+
+    int? parsedWait;
+    final headerRaw = response.retryAfterHeader?.trim();
+    if (headerRaw != null && headerRaw.isNotEmpty) {
+      final headerSeconds = double.tryParse(headerRaw);
+      if (headerSeconds != null && headerSeconds > 0) {
+        parsedWait = headerSeconds.ceil() + 1;
+      }
+    }
+
+    if (parsedWait == null) {
+      final match = RegExp(
+        r'try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)s',
+        caseSensitive: false,
+      ).firstMatch(response.body);
+      if (match != null) {
+        final mins = int.tryParse(match.group(1) ?? '0') ?? 0;
+        final secs = double.tryParse(match.group(2) ?? '0') ?? 0;
+        final total = mins * 60 + secs.ceil() + 1;
+        if (total > 0) {
+          parsedWait = total;
+        }
+      }
+    }
+
+    const fallbackSeconds = <int>[12, 25, 40];
+    final wait = parsedWait ?? fallbackSeconds[attempt.clamp(0, 2)];
+    if (wait > 75) {
+      return null;
+    }
+    return wait.clamp(2, 75);
+  }
+
   static void _throwIfHttpError(
     _HttpResponse response, {
     required String serviceName,
@@ -574,9 +839,15 @@ class CloudSubtitleApiDataSource {
 
     final serverMsg = _extractServerErrorMessage(response.body);
     if (response.statusCode == 429) {
-      final hint = isCustomKey
-          ? 'Rate limit reached on your API key. Wait a minute and try again.'
-          : 'Daily free quota reached. Try again later or add your own free API key in Settings.';
+      final String hint;
+      if (isCustomKey) {
+        hint = _isDailyQuotaError(response.body)
+            ? 'Daily free token quota reached on your API key. Try again tomorrow or add a free Gemini API key in Settings.'
+            : 'Rate limit reached on your API key. Wait a minute and try again.';
+      } else {
+        hint =
+            'Daily free quota reached. Try again later or add your own free API key in Settings.';
+      }
       throw ProcessExecutionException(
         '$serviceName quota limit (429): $hint',
         exitCode: 429,
@@ -669,8 +940,13 @@ class CloudSubtitleApiDataSource {
 class _HttpResponse {
   final int statusCode;
   final String body;
+  final String? retryAfterHeader;
 
-  const _HttpResponse({required this.statusCode, required this.body});
+  const _HttpResponse({
+    required this.statusCode,
+    required this.body,
+    this.retryAfterHeader,
+  });
 }
 
 /// [SubtitleTranslator] backed by [CloudSubtitleApiDataSource] and [SubtitleSettingsRepository].

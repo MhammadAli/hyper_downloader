@@ -37,6 +37,7 @@ class MediaDownloadPage extends StatelessWidget {
           create: (_) => sl<PlaylistDownloadCubit>()..initialize(),
         ),
         BlocProvider<SubtitleSettingsCubit>(
+          lazy: false,
           create: (_) => sl<SubtitleSettingsCubit>()..initialize(),
         ),
       ],

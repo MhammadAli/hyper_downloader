@@ -8,6 +8,9 @@ import 'package:hyper_download_client/domain/entities/subtitle_settings.dart';
 class JsonSubtitleSettingsLocalDataSource {
   static const String settingsFilename = 'subtitle_settings.json';
   static const String envProxyUrlKey = 'HYPERDL_SUBTITLE_PROXY_URL';
+  static const String _compiledProxyUrl = String.fromEnvironment(
+    envProxyUrlKey,
+  );
 
   final Directory? directoryOverride;
 
@@ -31,7 +34,10 @@ class JsonSubtitleSettingsLocalDataSource {
   }
 
   Future<SubtitleSettings> load() async {
-    final envProxy = Platform.environment[envProxyUrlKey]?.trim() ?? '';
+    final runtimeProxy = Platform.environment[envProxyUrlKey]?.trim() ?? '';
+    final envProxy = runtimeProxy.isNotEmpty
+        ? runtimeProxy
+        : _compiledProxyUrl.trim();
     final dir = resolveSettingsDirectory();
     final file = File(
       '${dir.path}${Platform.pathSeparator}$settingsFilename',
