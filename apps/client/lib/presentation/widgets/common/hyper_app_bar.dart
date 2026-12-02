@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 /// Branded top application bar with subtle gradient accent divider.
 class HyperAppBar extends StatelessWidget implements PreferredSizeWidget {
-  const HyperAppBar({super.key});
+  final VoidCallback? onOpenSettings;
+
+  const HyperAppBar({super.key, this.onOpenSettings});
 
   @override
   Size get preferredSize => const Size.fromHeight(kToolbarHeight + 1);
@@ -14,6 +16,18 @@ class HyperAppBar extends StatelessWidget implements PreferredSizeWidget {
 
     return AppBar(
       titleSpacing: 24,
+      actions: [
+        if (onOpenSettings != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: IconButton(
+              key: const Key('open_settings_button'),
+              icon: const Icon(Icons.tune_rounded),
+              tooltip: 'Subtitle & API Settings',
+              onPressed: onOpenSettings,
+            ),
+          ),
+      ],
       bottom: PreferredSize(
         preferredSize: const Size.fromHeight(1),
         child: Container(

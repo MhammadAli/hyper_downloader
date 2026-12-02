@@ -8,6 +8,7 @@ import 'package:hyper_download_client/domain/entities/media_entities.dart';
 import 'package:hyper_download_client/domain/repositories/file_launcher_repository.dart';
 import 'package:hyper_download_client/presentation/cubits/playlist_download_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_cubit.dart';
+import 'package:hyper_download_client/presentation/cubits/subtitle_settings_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/url_inspector_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/url_inspector_state.dart';
 import 'package:hyper_download_client/presentation/widgets/common/animated_entrance.dart';
@@ -15,6 +16,7 @@ import 'package:hyper_download_client/presentation/widgets/common/error_banner.d
 import 'package:hyper_download_client/presentation/widgets/common/hyper_app_bar.dart';
 import 'package:hyper_download_client/presentation/widgets/inspector/url_input_card.dart';
 import 'package:hyper_download_client/presentation/widgets/playlist/playlist_view.dart';
+import 'package:hyper_download_client/presentation/widgets/settings/subtitle_settings_dialog.dart';
 import 'package:hyper_download_client/presentation/widgets/single/single_download_view.dart';
 
 /// Main adaptive workspace coordinating URL analysis, single downloads, and playlists.
@@ -33,6 +35,9 @@ class MediaDownloadPage extends StatelessWidget {
         ),
         BlocProvider<PlaylistDownloadCubit>(
           create: (_) => sl<PlaylistDownloadCubit>()..initialize(),
+        ),
+        BlocProvider<SubtitleSettingsCubit>(
+          create: (_) => sl<SubtitleSettingsCubit>()..initialize(),
         ),
       ],
       child: _MediaDownloadView(fileLauncher: sl<FileLauncherRepository>()),
@@ -120,7 +125,9 @@ class _MediaDownloadViewState extends State<_MediaDownloadView> {
         !isPlaylistTarget && singleState.hasTransferOrInspection;
 
     return Scaffold(
-      appBar: const HyperAppBar(),
+      appBar: HyperAppBar(
+        onOpenSettings: () => showSubtitleSettingsDialog(context),
+      ),
       body: DecoratedBox(
         decoration: BoxDecoration(
           gradient: RadialGradient(

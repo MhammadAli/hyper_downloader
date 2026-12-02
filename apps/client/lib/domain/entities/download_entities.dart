@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 
 /// Simplified IDM-style download modes shown in the UI.
 enum DownloadMediaMode { videoWithSound, audioOnly }
@@ -51,16 +52,24 @@ class StartDownloadRequest extends Equatable {
   final String? title;
   final DownloadFormatSelection selection;
   final String? outputDirectory;
+  final SubtitleOptions subtitleOptions;
 
   const StartDownloadRequest({
     required this.url,
     this.title,
     required this.selection,
     this.outputDirectory,
+    this.subtitleOptions = const SubtitleOptions.disabled(),
   });
 
   @override
-  List<Object?> get props => [url, title, selection, outputDirectory];
+  List<Object?> get props => [
+    url,
+    title,
+    selection,
+    outputDirectory,
+    subtitleOptions,
+  ];
 }
 
 /// High-level lifecycle phase emitted for a download job.
@@ -68,6 +77,9 @@ enum DownloadPhase {
   analyzing,
   downloading,
   merging,
+  transcribing,
+  translating,
+  burningSubtitles,
   completed,
   canceled,
   failed,
@@ -82,6 +94,7 @@ class DownloadProgressEvent extends Equatable {
   final bool isTotalEstimated;
   final double? speedBytesPerSec;
   final int? etaSeconds;
+  final double? stageProgress;
   final String? outputPath;
   final String? message;
 
@@ -93,6 +106,7 @@ class DownloadProgressEvent extends Equatable {
     required this.isTotalEstimated,
     this.speedBytesPerSec,
     this.etaSeconds,
+    this.stageProgress,
     this.outputPath,
     this.message,
   });
@@ -106,6 +120,7 @@ class DownloadProgressEvent extends Equatable {
     isTotalEstimated,
     speedBytesPerSec,
     etaSeconds,
+    stageProgress,
     outputPath,
     message,
   ];

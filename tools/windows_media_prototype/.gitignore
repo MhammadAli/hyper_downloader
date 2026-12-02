@@ -1,9 +1,11 @@
 bin/
+models/
 output/*
 !output/.gitkeep
 *.exe
 *.dll
 *.zip
+*.bin
 *.mp4
 *.mkv
 *.webm

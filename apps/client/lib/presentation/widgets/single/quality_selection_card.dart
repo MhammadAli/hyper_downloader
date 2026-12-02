@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_state.dart';
 import 'package:hyper_download_client/presentation/widgets/common/section_card.dart';
@@ -126,7 +127,247 @@ class QualitySelectionCard extends StatelessWidget {
                       onSelect: cubit.selectAudioQuality,
                     ),
             ),
+            if (state.showSubtitleOption) ...[
+              const SizedBox(height: 14),
+              _SubtitleOptionTile(
+                burnEnabled: state.burnSubtitles,
+                translateEnabled: state.translateSubtitles,
+                locked: state.isDownloadActive,
+                selectedLanguage: state.subtitleLanguageOverride,
+                translationStyle: state.subtitleTranslationStyle,
+                keepTechTermsInEnglish: state.keepTechTermsInEnglish,
+                onBurnChanged: cubit.setBurnSubtitles,
+                onTranslateChanged: cubit.setTranslateSubtitles,
+                onLanguageChanged: cubit.setSubtitleLanguageOverride,
+                onStyleChanged: cubit.setSubtitleTranslationStyle,
+                onKeepTechTermsChanged: cubit.setKeepTechTermsInEnglish,
+              ),
+            ],
           ],
+      ),
+    );
+  }
+}
+
+class _SubtitleOptionTile extends StatelessWidget {
+  final bool burnEnabled;
+  final bool translateEnabled;
+  final bool locked;
+  final String? selectedLanguage;
+  final SubtitleTranslationStyle translationStyle;
+  final bool keepTechTermsInEnglish;
+  final ValueChanged<bool> onBurnChanged;
+  final ValueChanged<bool> onTranslateChanged;
+  final ValueChanged<String?> onLanguageChanged;
+  final ValueChanged<SubtitleTranslationStyle> onStyleChanged;
+  final ValueChanged<bool> onKeepTechTermsChanged;
+
+  const _SubtitleOptionTile({
+    required this.burnEnabled,
+    required this.translateEnabled,
+    required this.locked,
+    required this.selectedLanguage,
+    required this.translationStyle,
+    required this.keepTechTermsInEnglish,
+    required this.onBurnChanged,
+    required this.onTranslateChanged,
+    required this.onLanguageChanged,
+    required this.onStyleChanged,
+    required this.onKeepTechTermsChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final anyEnabled = burnEnabled || translateEnabled;
+
+    return AnimatedContainer(
+      key: const Key('subtitle_option_tile'),
+      duration: const Duration(milliseconds: 200),
+      decoration: BoxDecoration(
+        color: anyEnabled
+            ? const Color(0xFF6366F1).withValues(alpha: 0.14)
+            : scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: anyEnabled
+              ? scheme.primary.withValues(alpha: 0.65)
+              : scheme.outlineVariant,
+        ),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              key: const Key('burn_subtitles_toggle'),
+              value: burnEnabled,
+              onChanged: locked ? null : onBurnChanged,
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 2,
+              ),
+              secondary: Icon(
+                Icons.closed_caption_rounded,
+                color: burnEnabled ? scheme.secondary : scheme.onSurfaceVariant,
+              ),
+              title: Text(
+                'Burn subtitles into video',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                'Transcribe & burn original voice (1–2 lines · re-encodes video)',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (burnEnabled)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Spoken language:',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    ChoiceChip(
+                      key: const Key('subtitle_lang_auto'),
+                      label: const Text('Auto'),
+                      selected: selectedLanguage == null,
+                      onSelected: locked
+                          ? null
+                          : (_) => onLanguageChanged(null),
+                    ),
+                    ChoiceChip(
+                      key: const Key('subtitle_lang_ar'),
+                      label: const Text('Arabic'),
+                      selected: selectedLanguage == 'ar',
+                      onSelected: locked
+                          ? null
+                          : (_) => onLanguageChanged('ar'),
+                    ),
+                    ChoiceChip(
+                      key: const Key('subtitle_lang_en'),
+                      label: const Text('English'),
+                      selected: selectedLanguage == 'en',
+                      onSelected: locked
+                          ? null
+                          : (_) => onLanguageChanged('en'),
+                    ),
+                  ],
+                ),
+              ),
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.6),
+            ),
+            SwitchListTile(
+              key: const Key('translate_subtitles_toggle'),
+              value: translateEnabled,
+              onChanged: locked ? null : onTranslateChanged,
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 2,
+              ),
+              secondary: Icon(
+                Icons.translate_rounded,
+                color: translateEnabled
+                    ? scheme.secondary
+                    : scheme.onSurfaceVariant,
+              ),
+              title: Text(
+                'Translate subtitles to Arabic',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                'Optional · translates transcribed cues into Arabic via Cloud API',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (translateEnabled)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Arabic style:',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        ChoiceChip(
+                          key: const Key('subtitle_style_ar_msa'),
+                          label: const Text('Standard Arabic (فصحى)'),
+                          selected:
+                              translationStyle !=
+                              SubtitleTranslationStyle.egyptianArabic,
+                          onSelected: locked
+                              ? null
+                              : (_) => onStyleChanged(
+                                  SubtitleTranslationStyle.standardArabic,
+                                ),
+                        ),
+                        ChoiceChip(
+                          key: const Key('subtitle_style_ar_eg'),
+                          label: const Text('Egyptian Arabic (مصري)'),
+                          selected:
+                              translationStyle ==
+                              SubtitleTranslationStyle.egyptianArabic,
+                          onSelected: locked
+                              ? null
+                              : (_) => onStyleChanged(
+                                  SubtitleTranslationStyle.egyptianArabic,
+                                ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    CheckboxListTile(
+                      key: const Key('keep_tech_terms_toggle'),
+                      value: keepTechTermsInEnglish,
+                      onChanged: locked
+                          ? null
+                          : (val) => onKeepTechTermsChanged(val ?? true),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(
+                        'Keep technical terms in English (API, Flutter, AI...)',
+                        style: textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

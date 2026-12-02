@@ -34,6 +34,10 @@ class DownloadControlsCard extends StatelessWidget {
     if (progress != null) {
       if (progress.phase == DownloadPhase.completed) {
         fraction = 1.0;
+      } else if (progress.phase == DownloadPhase.transcribing ||
+          progress.phase == DownloadPhase.translating ||
+          progress.phase == DownloadPhase.burningSubtitles) {
+        fraction = progress.stageProgress?.clamp(0.0, 1.0);
       } else if (progress.totalBytes != null && progress.totalBytes! > 0) {
         fraction = (progress.downloadedBytes / progress.totalBytes!).clamp(
           0.0,
@@ -66,25 +70,24 @@ class DownloadControlsCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Text(
-                  'Download Transfer',
-                  style: textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const Spacer(),
-                if (phase != null && phaseLabel != null)
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: _PhaseBadge(
-                      key: ValueKey(
-                        '${phase.name}_${state.isPaused}_$phaseLabel',
-                      ),
-                      label: phaseLabel,
-                      phase: phase,
-                      isPaused: state.isPaused,
+                Expanded(
+                  child: Text(
+                    'Download Transfer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+                if (phase != null && phaseLabel != null) ...[
+                  const SizedBox(width: 12),
+                  _PhaseBadge(
+                    label: phaseLabel,
+                    phase: phase,
+                    isPaused: state.isPaused,
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 14),
@@ -207,6 +210,19 @@ class DownloadControlsCard extends StatelessWidget {
                   onRevealInFolder: onRevealInFolder,
                 ),
               ),
+              if (isCompleted &&
+                  statusMessage != null &&
+                  statusMessage.trim().isNotEmpty &&
+                  statusMessage.trim() != 'Download completed.') ...[
+                const SizedBox(height: 8),
+                Text(
+                  statusMessage,
+                  key: const Key('completed_status_note'),
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ],
       ),
@@ -231,6 +247,9 @@ class DownloadControlsCard extends StatelessWidget {
       DownloadPhase.analyzing => _resolvePreparingLabel(message),
       DownloadPhase.downloading => 'Downloading',
       DownloadPhase.merging => 'Merging',
+      DownloadPhase.transcribing => 'Transcribing',
+      DownloadPhase.translating => 'Translating',
+      DownloadPhase.burningSubtitles => 'Burning Subtitles',
       DownloadPhase.completed => 'Completed',
       DownloadPhase.canceled => 'Canceled',
       DownloadPhase.failed => 'Failed',
@@ -370,7 +389,6 @@ class _PhaseBadge extends StatelessWidget {
   final bool isPaused;
 
   const _PhaseBadge({
-    super.key,
     required this.label,
     required this.phase,
     required this.isPaused,
@@ -398,14 +416,28 @@ class _PhaseBadge extends StatelessWidget {
               const Color(0xFF2B2250),
               const Color(0xFFC084FC),
             ),
+            DownloadPhase.transcribing => (
+              const Color(0xFF2E1E4F),
+              const Color(0xFFA78BFA),
+            ),
+            DownloadPhase.translating => (
+              const Color(0xFF0E3A3A),
+              const Color(0xFF2DD4BF),
+            ),
+            DownloadPhase.burningSubtitles => (
+              const Color(0xFF42270B),
+              const Color(0xFFFB923C),
+            ),
             DownloadPhase.analyzing || DownloadPhase.downloading => (
               const Color(0xFF10344A),
               const Color(0xFF22D3EE),
             ),
           };
 
-    return Container(
+    return AnimatedContainer(
       key: const Key('download_phase_chip'),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
         color: bg,

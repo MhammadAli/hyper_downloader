@@ -1,0 +1,25 @@
+# HyperDownload Free Subtitle Proxy (Cloudflare Worker)
+
+A zero-cost serverless proxy that protects your API keys so you never ship secrets inside the Flutter desktop or Android app, while enforcing a 15-minute video duration cap for built-in Free Mode.
+
+## Free Requirements (No Credit Card Needed)
+
+1. Free **Cloudflare** account (`100,000` requests/day free).
+2. Free **Groq** API key from [console.groq.com](https://console.groq.com) (`whisper-large-v3` + fallback LLM).
+3. Optional free **Gemini** API key from [aistudio.google.com](https://aistudio.google.com) (`gemini-2.5-flash` for Arabic translation).
+
+## Deploy in 4 Commands
+
+```bash
+cd tools/subtitle_proxy
+npx wrangler login
+npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler deploy
+```
+
+After `wrangler deploy`, copy the `https://hyperdownload-subtitle-proxy.<your-subdomain>.workers.dev` URL into:
+- **Subtitle & API Settings → Free Proxy URL** inside the app, or
+- the `HYPERDL_SUBTITLE_PROXY_URL` environment variable.
+
+Users who enable **Use Custom API Keys** in Settings bypass the proxy and the 15-minute limit completely.

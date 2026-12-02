@@ -4,14 +4,18 @@ import 'package:get_it/get_it.dart';
 import 'package:hyper_download_client/core/platform/platform_intent_service.dart';
 import 'package:hyper_download_client/data/datasources/android/android_file_launcher_datasource.dart';
 import 'package:hyper_download_client/data/datasources/android/android_method_channel_datasource.dart';
+import 'package:hyper_download_client/data/datasources/cloud/cloud_subtitle_api_datasource.dart';
 import 'package:hyper_download_client/data/datasources/local/json_playlist_session_local_datasource.dart';
+import 'package:hyper_download_client/data/datasources/local/json_subtitle_settings_local_datasource.dart';
 import 'package:hyper_download_client/data/datasources/windows/windows_desktop_file_launcher.dart';
+import 'package:hyper_download_client/data/datasources/windows/windows_subtitle_post_processor.dart';
 import 'package:hyper_download_client/data/datasources/windows/windows_yt_dlp_datasource.dart';
 import 'package:hyper_download_client/data/parsers/yt_dlp_json_parser.dart';
 import 'package:hyper_download_client/data/repositories/android_playlist_download_repository_impl.dart';
 import 'package:hyper_download_client/data/repositories/android_single_download_repository_impl.dart';
 import 'package:hyper_download_client/data/repositories/media_inspection_repository_impl.dart';
 import 'package:hyper_download_client/data/repositories/playlist_session_repository_impl.dart';
+import 'package:hyper_download_client/data/repositories/subtitle_settings_repository_impl.dart';
 import 'package:hyper_download_client/data/repositories/windows_playlist_download_repository_impl.dart';
 import 'package:hyper_download_client/data/repositories/windows_single_download_repository_impl.dart';
 import 'package:hyper_download_client/data/services/playlist_size_estimator.dart';
@@ -21,13 +25,19 @@ import 'package:hyper_download_client/domain/repositories/media_inspection_repos
 import 'package:hyper_download_client/domain/repositories/playlist_download_repository.dart';
 import 'package:hyper_download_client/domain/repositories/playlist_session_repository.dart';
 import 'package:hyper_download_client/domain/repositories/single_download_repository.dart';
+import 'package:hyper_download_client/domain/repositories/subtitle_settings_repository.dart';
+import 'package:hyper_download_client/domain/services/ass_subtitle_renderer.dart';
 import 'package:hyper_download_client/domain/services/media_option_synthesizer.dart';
+import 'package:hyper_download_client/domain/services/subtitle_cue_chunker.dart';
+import 'package:hyper_download_client/domain/services/subtitle_post_processor.dart';
+import 'package:hyper_download_client/domain/services/subtitle_translator.dart';
 import 'package:hyper_download_client/domain/usecases/estimate_playlist_size_usecase.dart';
 import 'package:hyper_download_client/domain/usecases/inspect_url_usecase.dart';
 import 'package:hyper_download_client/domain/usecases/manage_playlist_download_usecase.dart';
 import 'package:hyper_download_client/domain/usecases/manage_single_download_usecase.dart';
 import 'package:hyper_download_client/presentation/cubits/playlist_download_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_cubit.dart';
+import 'package:hyper_download_client/presentation/cubits/subtitle_settings_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/url_inspector_cubit.dart';
 
 final GetIt sl = GetIt.instance;
@@ -41,6 +51,8 @@ Future<void> initDependencies({
   PlaylistSessionRepository? playlistSessionRepositoryOverride,
   FileLauncherRepository? fileLauncherRepositoryOverride,
   PlatformIntentService? platformIntentServiceOverride,
+  SubtitlePostProcessor? subtitlePostProcessorOverride,
+  SubtitleSettingsRepository? subtitleSettingsRepositoryOverride,
 }) async {
   await sl.reset();
 
@@ -50,6 +62,44 @@ Future<void> initDependencies({
   sl.registerLazySingleton<PlatformRegistry>(() => const PlatformRegistry());
   sl.registerLazySingleton<MediaOptionSynthesizer>(
     () => const MediaOptionSynthesizer(),
+  );
+  sl.registerLazySingleton<SubtitleCueChunker>(
+    () => const SubtitleCueChunker(),
+  );
+  sl.registerLazySingleton<AssSubtitleRenderer>(
+    () => const AssSubtitleRenderer(),
+  );
+  sl.registerLazySingleton<JsonSubtitleSettingsLocalDataSource>(
+    () => const JsonSubtitleSettingsLocalDataSource(),
+  );
+  sl.registerLazySingleton<SubtitleSettingsRepository>(
+    () =>
+        subtitleSettingsRepositoryOverride ??
+        SubtitleSettingsRepositoryImpl(
+          sl<JsonSubtitleSettingsLocalDataSource>(),
+        ),
+  );
+  sl.registerLazySingleton<CloudSubtitleApiDataSource>(
+    () => const CloudSubtitleApiDataSource(),
+  );
+  sl.registerLazySingleton<SubtitleTranslator>(
+    () => CloudSubtitleTranslator(
+      settingsRepository: sl<SubtitleSettingsRepository>(),
+      apiDataSource: sl<CloudSubtitleApiDataSource>(),
+    ),
+  );
+  sl.registerLazySingleton<SubtitlePostProcessor>(
+    () =>
+        subtitlePostProcessorOverride ??
+        (isAndroid
+            ? const UnsupportedSubtitlePostProcessor()
+            : WindowsSubtitlePostProcessor(
+                settingsRepository: sl<SubtitleSettingsRepository>(),
+                cloudApi: sl<CloudSubtitleApiDataSource>(),
+                translator: sl<SubtitleTranslator>(),
+                cueChunker: sl<SubtitleCueChunker>(),
+                assRenderer: sl<AssSubtitleRenderer>(),
+              )),
   );
 
   // Core platform bridge
@@ -126,6 +176,7 @@ Future<void> initDependencies({
       inspectionRepository:
           sl<MediaInspectionRepository>() as MediaInspectionRepositoryImpl,
       platformRegistry: sl<PlatformRegistry>(),
+      subtitlePostProcessor: sl<SubtitlePostProcessor>(),
     );
   });
 
@@ -184,12 +235,18 @@ Future<void> initDependencies({
     ),
   );
   sl.registerFactory<SingleDownloadCubit>(
-    () => SingleDownloadCubit(sl<ManageSingleDownloadUseCase>()),
+    () => SingleDownloadCubit(
+      sl<ManageSingleDownloadUseCase>(),
+      supportsHardcodedSubtitles: sl<SubtitlePostProcessor>().isSupported,
+    ),
   );
   sl.registerFactory<PlaylistDownloadCubit>(
     () => PlaylistDownloadCubit(
       managePlaylistUseCase: sl<ManagePlaylistDownloadUseCase>(),
       estimateSizeUseCase: sl<EstimatePlaylistSizeUseCase>(),
     ),
+  );
+  sl.registerFactory<SubtitleSettingsCubit>(
+    () => SubtitleSettingsCubit(sl<SubtitleSettingsRepository>()),
   );
 }

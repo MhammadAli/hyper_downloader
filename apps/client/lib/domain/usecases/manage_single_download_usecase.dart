@@ -1,5 +1,6 @@
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/domain/repositories/single_download_repository.dart';
 
 /// Coordinates starting, pausing/canceling, resuming, and watching single downloads.
@@ -17,6 +18,7 @@ class ManageSingleDownloadUseCase {
     required DownloadMediaMode mediaMode,
     VideoQualityOption? videoOption,
     AudioQualityOption? audioOption,
+    SubtitleOptions subtitleOptions = const SubtitleOptions.disabled(),
   }) {
     final DownloadFormatSelection selection;
     if (mediaMode == DownloadMediaMode.videoWithSound) {
@@ -35,6 +37,10 @@ class ManageSingleDownloadUseCase {
       selection = DownloadFormatSelection.single(audioOption!.formatId);
     }
 
+    final effectiveSubtitles = mediaMode == DownloadMediaMode.videoWithSound
+        ? subtitleOptions
+        : const SubtitleOptions.disabled();
+
     final targetUrl = inspection.webpageUrl.isNotEmpty
         ? inspection.webpageUrl
         : fallbackUrl.trim();
@@ -44,6 +50,7 @@ class ManageSingleDownloadUseCase {
         url: targetUrl,
         title: inspection.title,
         selection: selection,
+        subtitleOptions: effectiveSubtitles,
       ),
     );
   }

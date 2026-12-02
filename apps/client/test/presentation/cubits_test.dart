@@ -6,6 +6,7 @@ import 'package:hyper_download_client/core/platform/platform_intent_service.dart
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
 import 'package:hyper_download_client/domain/entities/playlist_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/domain/platforms/platform_registry.dart';
 import 'package:hyper_download_client/domain/repositories/media_inspection_repository.dart';
 import 'package:hyper_download_client/domain/repositories/playlist_download_repository.dart';
@@ -332,6 +333,234 @@ void main() {
       await cubit.resumeDownload();
       expect(repo.lastResumedJobId, 'job-1');
       expect(cubit.state.isPaused, isFalse);
+    });
+
+    test('propagates optional subtitle settings and tracks subtitle phases', () async {
+      final repo = FakeSingleDownloadRepository();
+      final cubit = SingleDownloadCubit(
+        ManageSingleDownloadUseCase(repo),
+        supportsHardcodedSubtitles: true,
+      );
+      addTearDown(() async {
+        await cubit.close();
+        await repo.controller.close();
+      });
+
+      cubit.initialize();
+      const mediaWithLang = MediaInspection(
+        id: 'vid-sub',
+        title: 'Talk',
+        webpageUrl: 'https://www.youtube.com/watch?v=vid-sub',
+        providerName: 'YouTube',
+        originalAudio: AudioTrackMetadata(
+          language: 'en-US',
+          selectionConfidence: AudioSelectionConfidence.confirmedOriginal,
+          statusNote: 'Confirmed original English',
+        ),
+        videoOptions: [
+          VideoQualityOption(
+            resolution: '1080p',
+            height: 1080,
+            container: 'mp4',
+            displaySize: '50 MB',
+            sizeAccuracy: FileSizeAccuracy.exact,
+            videoFormatId: '137',
+            selectedAudioFormatId: '140',
+            formatSelectionStrategy:
+                FormatSelectionStrategy.pairVideoAndAudioWithFfmpeg,
+          ),
+        ],
+        audioOptions: [
+          AudioQualityOption(
+            qualityLabel: '128 kbps',
+            container: 'm4a',
+            displaySize: '4 MB',
+            sizeAccuracy: FileSizeAccuracy.exact,
+            formatId: '140',
+          ),
+        ],
+        formats: [],
+      );
+
+      cubit.loadInspection(mediaWithLang);
+      expect(cubit.state.supportsHardcodedSubtitles, isTrue);
+      expect(cubit.state.showSubtitleOption, isTrue);
+      expect(cubit.state.burnSubtitles, isFalse);
+
+      cubit.setBurnSubtitles(true);
+      expect(cubit.state.burnSubtitles, isTrue);
+
+      cubit.setMediaMode(DownloadMediaMode.audioOnly);
+      expect(cubit.state.showSubtitleOption, isFalse);
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.enabled, isFalse);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.m4a',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setMediaMode(DownloadMediaMode.videoWithSound);
+      expect(cubit.state.showSubtitleOption, isTrue);
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.enabled, isTrue);
+      expect(repo.lastRequest?.subtitleOptions.mode, SubtitleMode.originalVoice);
+      expect(repo.lastRequest?.subtitleOptions.sourceLanguageHint, 'en');
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.transcribing,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          stageProgress: 0.4,
+          message: 'Transcribing...',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.isDownloadActive, isTrue);
+      expect(cubit.state.canCancel, isTrue);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.burningSubtitles,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          stageProgress: 0.75,
+          message: 'Burning subtitles...',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.isDownloadActive, isTrue);
+      expect(cubit.state.canCancel, isTrue);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.mp4',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setSubtitleLanguageOverride('ar');
+      expect(cubit.state.subtitleLanguageOverride, 'ar');
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.sourceLanguageHint, 'ar');
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.mp4',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setSubtitleLanguageOverride(null);
+      expect(cubit.state.subtitleLanguageOverride, isNull);
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.sourceLanguageHint, 'en');
+      expect(repo.lastRequest?.subtitleOptions.mode, SubtitleMode.originalVoice);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.mp4',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setTranslateSubtitles(true);
+      expect(cubit.state.burnSubtitles, isTrue);
+      expect(cubit.state.translateSubtitles, isTrue);
+      cubit.setKeepTechTermsInEnglish(true);
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.mode, SubtitleMode.translated);
+      expect(
+        repo.lastRequest?.subtitleOptions.translationStyle,
+        SubtitleTranslationStyle.standardArabic,
+      );
+      expect(repo.lastRequest?.subtitleOptions.keepTechTermsInEnglish, isTrue);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.translating,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          stageProgress: 0.5,
+          message: 'Translating...',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.isDownloadActive, isTrue);
+      expect(cubit.state.canCancel, isTrue);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.mp4',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setTranslateSubtitles(false);
+      expect(cubit.state.burnSubtitles, isTrue);
+      expect(cubit.state.translateSubtitles, isFalse);
+      await cubit.startDownload();
+      expect(repo.lastRequest?.subtitleOptions.mode, SubtitleMode.originalVoice);
+
+      repo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'job-1',
+          phase: DownloadPhase.completed,
+          downloadedBytes: 100,
+          totalBytes: 100,
+          isTotalEstimated: false,
+          outputPath: 'a.mp4',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      cubit.setTranslateSubtitles(true);
+      cubit.setBurnSubtitles(false);
+      expect(cubit.state.burnSubtitles, isFalse);
+      expect(cubit.state.translateSubtitles, isFalse);
+
+      cubit.loadInspection(sampleMedia());
+      expect(cubit.state.burnSubtitles, isFalse);
+      expect(cubit.state.translateSubtitles, isFalse);
+      expect(cubit.state.subtitleLanguageOverride, isNull);
+      expect(
+        cubit.state.subtitleTranslationStyle,
+        SubtitleTranslationStyle.standardArabic,
+      );
     });
   });
 

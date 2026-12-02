@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:hyper_download_client/core/error/app_exception.dart';
 import 'package:hyper_download_client/data/datasources/windows/win32_process_tree.dart';
+import 'package:hyper_download_client/data/datasources/windows/windows_subtitle_post_processor.dart';
 import 'package:hyper_download_client/data/datasources/windows/windows_tool_paths.dart';
 import 'package:hyper_download_client/data/datasources/windows/windows_yt_dlp_datasource.dart';
 import 'package:hyper_download_client/data/parsers/yt_dlp_progress_parser.dart';
@@ -11,6 +12,7 @@ import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/platforms/media_platform.dart';
 import 'package:hyper_download_client/domain/platforms/platform_registry.dart';
 import 'package:hyper_download_client/domain/repositories/single_download_repository.dart';
+import 'package:hyper_download_client/domain/services/subtitle_post_processor.dart';
 
 class _ActiveSingleJob {
   final String jobId;
@@ -39,6 +41,7 @@ class WindowsSingleDownloadRepositoryImpl implements SingleDownloadRepository {
   final WindowsYtDlpDataSource _ytDlpDataSource;
   final MediaInspectionRepositoryImpl _inspectionRepository;
   final PlatformRegistry _platformRegistry;
+  final SubtitlePostProcessor _subtitlePostProcessor;
   final StreamController<DownloadProgressEvent> _progressController =
       StreamController<DownloadProgressEvent>.broadcast();
 
@@ -49,7 +52,10 @@ class WindowsSingleDownloadRepositoryImpl implements SingleDownloadRepository {
     required this._ytDlpDataSource,
     required this._inspectionRepository,
     PlatformRegistry? platformRegistry,
-  }) : _platformRegistry = platformRegistry ?? const PlatformRegistry();
+    SubtitlePostProcessor? subtitlePostProcessor,
+  }) : _platformRegistry = platformRegistry ?? const PlatformRegistry(),
+       _subtitlePostProcessor =
+           subtitlePostProcessor ?? WindowsSubtitlePostProcessor();
 
   @override
   Stream<DownloadProgressEvent> watchDownloadProgress() =>
@@ -71,11 +77,17 @@ class WindowsSingleDownloadRepositoryImpl implements SingleDownloadRepository {
       title: request.title,
       selection: request.selection,
       outputDirectory: request.outputDirectory,
+      subtitleOptions: request.subtitleOptions,
     );
 
     final paths = _ytDlpDataSource.resolveToolPaths();
     final customDir = normalizedRequest.outputDirectory?.trim();
     final isAudioOnly = _requestIsAudioOnly(normalizedRequest, originalUrl);
+    if (normalizedRequest.subtitleOptions.enabled && !isAudioOnly) {
+      await _subtitlePostProcessor.validateReadyFor(
+        normalizedRequest.subtitleOptions,
+      );
+    }
     final outputDir = (customDir != null && customDir.isNotEmpty)
         ? Directory(customDir)
         : WindowsToolPaths.mediaSubfolder(
@@ -247,6 +259,117 @@ class WindowsSingleDownloadRepositoryImpl implements SingleDownloadRepository {
         jobStarted,
       );
     }
+
+    final shouldRunSubtitles =
+        !job.cancelRequested &&
+        outcome.succeeded &&
+        job.request.subtitleOptions.enabled &&
+        !_requestIsAudioOnly(job.request, job.request.url);
+
+    if (shouldRunSubtitles) {
+      final downloadedPath =
+          outcome.recordedOutputPath ?? outcome.detectedOutputPath;
+      int? downloadedBytes;
+      if (downloadedPath != null && downloadedPath.isNotEmpty) {
+        final downloadedFile = File(downloadedPath);
+        if (await downloadedFile.exists()) {
+          downloadedBytes = await downloadedFile.length();
+        }
+      }
+      if (downloadedPath == null ||
+          downloadedBytes == null ||
+          downloadedBytes == 0) {
+        job.isRunning = false;
+        _progressController.add(
+          DownloadProgressEvent(
+            jobId: job.jobId,
+            phase: DownloadPhase.failed,
+            downloadedBytes: outcome.lastDownloaded,
+            totalBytes: outcome.lastTotal,
+            isTotalEstimated: outcome.lastEstimated,
+            outputPath: downloadedPath,
+            message:
+                'Download finished, but the output file is missing or empty.',
+          ),
+        );
+        if (!job.done.isCompleted) job.done.complete();
+        return;
+      }
+
+      try {
+        final burnResult = await _subtitlePostProcessor.processVideo(
+          jobId: job.jobId,
+          inputVideoPath: downloadedPath,
+          options: job.request.subtitleOptions,
+          isCancelRequested: () => job.cancelRequested,
+          cancelSignal: job.cancelSignal.future,
+          onProgress: (subProgress) {
+            if (job.cancelRequested) return;
+            _progressController.add(
+              DownloadProgressEvent(
+                jobId: job.jobId,
+                phase: subProgress.phase,
+                downloadedBytes: downloadedBytes!,
+                totalBytes: downloadedBytes,
+                isTotalEstimated: false,
+                stageProgress: subProgress.progressFraction,
+                outputPath: downloadedPath,
+                message: subProgress.message,
+              ),
+            );
+          },
+        );
+        job.isRunning = false;
+        final finalFile = File(burnResult.outputPath);
+        final finalBytes = await finalFile.exists()
+            ? await finalFile.length()
+            : downloadedBytes;
+        _progressController.add(
+          DownloadProgressEvent(
+            jobId: job.jobId,
+            phase: DownloadPhase.completed,
+            downloadedBytes: finalBytes,
+            totalBytes: finalBytes,
+            isTotalEstimated: false,
+            etaSeconds: 0,
+            stageProgress: 1.0,
+            outputPath: burnResult.outputPath,
+            message: burnResult.statusMessage,
+          ),
+        );
+      } catch (err) {
+        job.isRunning = false;
+        if (job.cancelRequested) {
+          _progressController.add(
+            DownloadProgressEvent(
+              jobId: job.jobId,
+              phase: DownloadPhase.canceled,
+              downloadedBytes: downloadedBytes,
+              totalBytes: downloadedBytes,
+              isTotalEstimated: false,
+              outputPath: downloadedPath,
+              message:
+                  'Subtitle generation canceled. Downloaded video was preserved.',
+            ),
+          );
+        } else {
+          _progressController.add(
+            DownloadProgressEvent(
+              jobId: job.jobId,
+              phase: DownloadPhase.failed,
+              downloadedBytes: downloadedBytes,
+              totalBytes: downloadedBytes,
+              isTotalEstimated: false,
+              outputPath: downloadedPath,
+              message: err.toString().trim(),
+            ),
+          );
+        }
+      }
+      if (!job.done.isCompleted) job.done.complete();
+      return;
+    }
+
     job.isRunning = false;
 
     final DownloadProgressEvent finalEvent;

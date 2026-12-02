@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 
 const Object _unset = Object();
 
@@ -10,6 +11,12 @@ class SingleDownloadState extends Equatable {
   final DownloadMediaMode mediaMode;
   final String? selectedVideoFormatId;
   final String? selectedAudioOptionFormatId;
+  final bool supportsHardcodedSubtitles;
+  final bool burnSubtitles;
+  final bool translateSubtitles;
+  final String? subtitleLanguageOverride;
+  final SubtitleTranslationStyle subtitleTranslationStyle;
+  final bool keepTechTermsInEnglish;
   final String? activeJobId;
   final bool isStartingDownload;
   final bool isPaused;
@@ -22,12 +29,22 @@ class SingleDownloadState extends Equatable {
     this.mediaMode = DownloadMediaMode.videoWithSound,
     this.selectedVideoFormatId,
     this.selectedAudioOptionFormatId,
+    this.supportsHardcodedSubtitles = false,
+    this.burnSubtitles = false,
+    this.translateSubtitles = false,
+    this.subtitleLanguageOverride,
+    this.subtitleTranslationStyle = SubtitleTranslationStyle.standardArabic,
+    this.keepTechTermsInEnglish = true,
     this.activeJobId,
     this.isStartingDownload = false,
     this.isPaused = false,
     this.latestProgress,
     this.downloadError,
   });
+
+  bool get showSubtitleOption =>
+      supportsHardcodedSubtitles &&
+      mediaMode == DownloadMediaMode.videoWithSound;
 
   List<VideoQualityOption> get videoOptions =>
       inspection?.videoOptions ?? const [];
@@ -65,7 +82,10 @@ class SingleDownloadState extends Equatable {
     final phase = currentPhase;
     return phase == DownloadPhase.analyzing ||
         phase == DownloadPhase.downloading ||
-        phase == DownloadPhase.merging;
+        phase == DownloadPhase.merging ||
+        phase == DownloadPhase.transcribing ||
+        phase == DownloadPhase.translating ||
+        phase == DownloadPhase.burningSubtitles;
   }
 
   bool get canStartDownload {
@@ -90,7 +110,10 @@ class SingleDownloadState extends Equatable {
     final phase = currentPhase;
     return phase == DownloadPhase.analyzing ||
         phase == DownloadPhase.downloading ||
-        phase == DownloadPhase.merging;
+        phase == DownloadPhase.merging ||
+        phase == DownloadPhase.transcribing ||
+        phase == DownloadPhase.translating ||
+        phase == DownloadPhase.burningSubtitles;
   }
 
   bool get canResume {
@@ -110,6 +133,12 @@ class SingleDownloadState extends Equatable {
     DownloadMediaMode? mediaMode,
     Object? selectedVideoFormatId = _unset,
     Object? selectedAudioOptionFormatId = _unset,
+    bool? supportsHardcodedSubtitles,
+    bool? burnSubtitles,
+    bool? translateSubtitles,
+    Object? subtitleLanguageOverride = _unset,
+    SubtitleTranslationStyle? subtitleTranslationStyle,
+    bool? keepTechTermsInEnglish,
     Object? activeJobId = _unset,
     bool? isStartingDownload,
     bool? isPaused,
@@ -129,6 +158,18 @@ class SingleDownloadState extends Equatable {
           identical(selectedAudioOptionFormatId, _unset)
           ? this.selectedAudioOptionFormatId
           : selectedAudioOptionFormatId as String?,
+      supportsHardcodedSubtitles:
+          supportsHardcodedSubtitles ?? this.supportsHardcodedSubtitles,
+      burnSubtitles: burnSubtitles ?? this.burnSubtitles,
+      translateSubtitles: translateSubtitles ?? this.translateSubtitles,
+      subtitleLanguageOverride:
+          identical(subtitleLanguageOverride, _unset)
+          ? this.subtitleLanguageOverride
+          : subtitleLanguageOverride as String?,
+      subtitleTranslationStyle:
+          subtitleTranslationStyle ?? this.subtitleTranslationStyle,
+      keepTechTermsInEnglish:
+          keepTechTermsInEnglish ?? this.keepTechTermsInEnglish,
       activeJobId: identical(activeJobId, _unset)
           ? this.activeJobId
           : activeJobId as String?,
@@ -150,6 +191,12 @@ class SingleDownloadState extends Equatable {
     mediaMode,
     selectedVideoFormatId,
     selectedAudioOptionFormatId,
+    supportsHardcodedSubtitles,
+    burnSubtitles,
+    translateSubtitles,
+    subtitleLanguageOverride,
+    subtitleTranslationStyle,
+    keepTechTermsInEnglish,
     activeJobId,
     isStartingDownload,
     isPaused,

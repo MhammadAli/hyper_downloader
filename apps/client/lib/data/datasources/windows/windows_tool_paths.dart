@@ -26,11 +26,34 @@ typedef _SHGetKnownFolderPathDart =
       Pointer<Pointer<Uint16>>,
     );
 
+/// Resolved external tool executable paths and model weights for Windows subtitle processing.
+class WindowsSubtitleToolPaths {
+  final String ffmpegExe;
+  final String? ffprobeExe;
+  final String whisperCliExe;
+  final String whisperModelPath;
+  final String? vadModelPath;
+
+  const WindowsSubtitleToolPaths({
+    required this.ffmpegExe,
+    this.ffprobeExe,
+    required this.whisperCliExe,
+    required this.whisperModelPath,
+    this.vadModelPath,
+  });
+}
+
 /// Resolved external tool executable paths and default download directories for Windows.
 class WindowsToolPaths {
   static const String appDownloadFolderName = 'HyperDownload';
   static const String videoSubfolderName = 'Videos';
   static const String audioSubfolderName = 'Audios';
+  static const String defaultWhisperModelFileName =
+      'ggml-large-v3-turbo-q5_0.bin';
+  static const List<String> defaultVadModelFileNames = [
+    'ggml-silero-v6.2.0.bin',
+    'ggml-silero-v5.1.2.bin',
+  ];
 
   final String ytDlpExe;
   final String ffmpegExe;
@@ -122,6 +145,144 @@ class WindowsToolPaths {
       nodeExe: nodeExe,
       defaultOutputDir: defaultOutputDir,
     );
+  }
+
+  static WindowsSubtitleToolPaths resolveSubtitleTools() {
+    final roots = <Directory>[
+      Directory.current,
+      File(Platform.resolvedExecutable).parent,
+    ];
+    return resolveSubtitleToolsFrom(roots, Platform.environment);
+  }
+
+  static WindowsSubtitleToolPaths? tryResolveSubtitleTools() {
+    try {
+      return resolveSubtitleTools();
+    } on ToolUnavailableException {
+      return null;
+    }
+  }
+
+  static ({String ffmpegExe, String? ffprobeExe}) resolveFfmpegTools() {
+    final roots = <Directory>[
+      Directory.current,
+      File(Platform.resolvedExecutable).parent,
+    ];
+    return resolveFfmpegToolsFrom(roots, Platform.environment);
+  }
+
+  static ({String ffmpegExe, String? ffprobeExe}) resolveFfmpegToolsFrom(
+    List<Directory> searchRoots,
+    Map<String, String> env,
+  ) {
+    final protoRoots = _collectPrototypeRoots(searchRoots);
+    final sep = Platform.pathSeparator;
+    final ffmpegName = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
+    final ffprobeName = Platform.isWindows ? 'ffprobe.exe' : 'ffprobe';
+    final pathVar = env['PATH'] ?? env['Path'];
+
+    final ffmpegExe = _resolveBinary(
+      tool: 'ffmpeg',
+      explicitOverride: env['HYPERDL_FFMPEG_PATH'],
+      candidates: protoRoots
+          .map((r) => '${r.path}${sep}bin$sep$ffmpegName')
+          .toList(growable: false),
+      pathVar: pathVar,
+      exeName: ffmpegName,
+    );
+
+    final ffprobeExe = _tryResolveBinary(
+      explicitOverride: env['HYPERDL_FFPROBE_PATH'],
+      candidates: [
+        '${File(ffmpegExe).parent.path}$sep$ffprobeName',
+        ...protoRoots.map((r) => '${r.path}${sep}bin$sep$ffprobeName'),
+      ],
+      pathVar: pathVar,
+      exeName: ffprobeName,
+    );
+
+    return (ffmpegExe: ffmpegExe, ffprobeExe: ffprobeExe);
+  }
+
+  static WindowsSubtitleToolPaths resolveSubtitleToolsFrom(
+    List<Directory> searchRoots,
+    Map<String, String> env,
+  ) {
+    final protoRoots = _collectPrototypeRoots(searchRoots);
+    final sep = Platform.pathSeparator;
+    final whisperName = Platform.isWindows ? 'whisper-cli.exe' : 'whisper-cli';
+    final pathVar = env['PATH'] ?? env['Path'];
+    final ffTools = resolveFfmpegToolsFrom(searchRoots, env);
+    final ffmpegExe = ffTools.ffmpegExe;
+    final ffprobeExe = ffTools.ffprobeExe;
+
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final whisperCliExe = _resolveBinary(
+      tool: 'whisper-cli',
+      explicitOverride: env['HYPERDL_WHISPER_PATH'],
+      candidates: [
+        ...protoRoots.map((r) => '${r.path}${sep}bin$sep$whisperName'),
+        '$exeDir$sep$whisperName',
+      ],
+      pathVar: pathVar,
+      exeName: whisperName,
+    );
+
+    final whisperModelPath = _resolveBinary(
+      tool: 'whisper-model ($defaultWhisperModelFileName)',
+      explicitOverride: env['HYPERDL_WHISPER_MODEL_PATH'],
+      candidates: [
+        ...protoRoots.map(
+          (r) => '${r.path}${sep}models$sep$defaultWhisperModelFileName',
+        ),
+        '$exeDir${sep}models$sep$defaultWhisperModelFileName',
+        ...searchRoots.map(
+          (r) => '${r.path}${sep}models$sep$defaultWhisperModelFileName',
+        ),
+      ],
+      pathVar: null,
+      exeName: defaultWhisperModelFileName,
+    );
+
+    final vadModelPath = _tryResolveBinary(
+      explicitOverride: env['HYPERDL_WHISPER_VAD_MODEL_PATH'],
+      candidates: [
+        for (final vadName in defaultVadModelFileNames) ...[
+          ...protoRoots.map((r) => '${r.path}${sep}models$sep$vadName'),
+          '$exeDir${sep}models$sep$vadName',
+          ...searchRoots.map((r) => '${r.path}${sep}models$sep$vadName'),
+        ],
+      ],
+      pathVar: null,
+      exeName: defaultVadModelFileNames.first,
+    );
+
+    return WindowsSubtitleToolPaths(
+      ffmpegExe: ffmpegExe,
+      ffprobeExe: ffprobeExe,
+      whisperCliExe: whisperCliExe,
+      whisperModelPath: whisperModelPath,
+      vadModelPath: vadModelPath,
+    );
+  }
+
+  static String? _tryResolveBinary({
+    required String? explicitOverride,
+    required List<String> candidates,
+    required String? pathVar,
+    required String exeName,
+  }) {
+    try {
+      return _resolveBinary(
+        tool: exeName,
+        explicitOverride: explicitOverride,
+        candidates: candidates,
+        pathVar: pathVar,
+        exeName: exeName,
+      );
+    } on ToolUnavailableException {
+      return null;
+    }
   }
 
   static List<Directory> _collectPrototypeRoots(List<Directory> searchRoots) {

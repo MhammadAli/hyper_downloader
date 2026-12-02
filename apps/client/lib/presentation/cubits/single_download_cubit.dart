@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/domain/usecases/manage_single_download_usecase.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_state.dart';
 
@@ -13,7 +14,14 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
   StreamSubscription<DownloadProgressEvent>? _progressSubscription;
   bool _pauseRequested = false;
 
-  SingleDownloadCubit(this._useCase) : super(const SingleDownloadState());
+  SingleDownloadCubit(
+    this._useCase, {
+    bool supportsHardcodedSubtitles = false,
+  }) : super(
+         SingleDownloadState(
+           supportsHardcodedSubtitles: supportsHardcodedSubtitles,
+         ),
+       );
 
   void initialize() {
     _progressSubscription?.cancel();
@@ -40,13 +48,23 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
         mediaMode: DownloadMediaMode.videoWithSound,
         selectedVideoFormatId: defaultVideoId,
         selectedAudioOptionFormatId: defaultAudioId,
+        supportsHardcodedSubtitles: state.supportsHardcodedSubtitles,
+        burnSubtitles: false,
+        translateSubtitles: false,
+        subtitleLanguageOverride: null,
+        subtitleTranslationStyle: SubtitleTranslationStyle.standardArabic,
+        keepTechTermsInEnglish: true,
       ),
     );
   }
 
   void clear() {
     _pauseRequested = false;
-    emit(const SingleDownloadState());
+    emit(
+      SingleDownloadState(
+        supportsHardcodedSubtitles: state.supportsHardcodedSubtitles,
+      ),
+    );
   }
 
   void setMediaMode(DownloadMediaMode mode) {
@@ -64,6 +82,67 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
     emit(state.copyWith(selectedAudioOptionFormatId: formatId));
   }
 
+  void setBurnSubtitles(bool enabled) {
+    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
+    emit(
+      state.copyWith(
+        burnSubtitles: enabled,
+        translateSubtitles: enabled ? state.translateSubtitles : false,
+      ),
+    );
+  }
+
+  void setTranslateSubtitles(bool enabled) {
+    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
+    if (enabled) {
+      final style =
+          state.subtitleTranslationStyle ==
+              SubtitleTranslationStyle.originalVoice
+          ? SubtitleTranslationStyle.standardArabic
+          : state.subtitleTranslationStyle;
+      emit(
+        state.copyWith(
+          burnSubtitles: true,
+          translateSubtitles: true,
+          subtitleTranslationStyle: style,
+        ),
+      );
+    } else {
+      emit(state.copyWith(translateSubtitles: false));
+    }
+  }
+
+  void setSubtitleLanguageOverride(String? languageCode) {
+    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
+    final trimmed = languageCode?.trim().toLowerCase();
+    emit(
+      state.copyWith(
+        subtitleLanguageOverride:
+            (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+      ),
+    );
+  }
+
+  void setSubtitleTranslationStyle(SubtitleTranslationStyle style) {
+    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
+    if (style == SubtitleTranslationStyle.originalVoice) {
+      emit(state.copyWith(translateSubtitles: false));
+    } else {
+      emit(
+        state.copyWith(
+          burnSubtitles: true,
+          translateSubtitles: true,
+          subtitleTranslationStyle: style,
+        ),
+      );
+    }
+  }
+
+  void setKeepTechTermsInEnglish(bool keepEnglish) {
+    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
+    emit(state.copyWith(keepTechTermsInEnglish: keepEnglish));
+  }
+
   Future<void> startDownload() async {
     final inspection = state.inspection;
     if (!state.canStartDownload || inspection == null) return;
@@ -79,6 +158,28 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
       ),
     );
 
+    final effectiveLanguageHint =
+        state.subtitleLanguageOverride ?? _confirmedLanguageHint(inspection);
+    final SubtitleOptions subtitleOptions;
+    if (!state.showSubtitleOption || !state.burnSubtitles) {
+      subtitleOptions = const SubtitleOptions.disabled();
+    } else if (!state.translateSubtitles) {
+      subtitleOptions = SubtitleOptions.hardcodedOriginal(
+        sourceLanguageHint: effectiveLanguageHint,
+      );
+    } else {
+      final arabicStyle =
+          state.subtitleTranslationStyle ==
+              SubtitleTranslationStyle.originalVoice
+          ? SubtitleTranslationStyle.standardArabic
+          : state.subtitleTranslationStyle;
+      subtitleOptions = SubtitleOptions.translatedArabic(
+        style: arabicStyle,
+        sourceLanguageHint: effectiveLanguageHint,
+        keepTechTermsInEnglish: state.keepTechTermsInEnglish,
+      );
+    }
+
     try {
       final jobId = await _useCase.start(
         inspection: inspection,
@@ -86,6 +187,7 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
         mediaMode: state.mediaMode,
         videoOption: state.selectedVideoOption,
         audioOption: state.selectedAudioOption,
+        subtitleOptions: subtitleOptions,
       );
       if (isClosed) return;
       emit(state.copyWith(activeJobId: jobId, isStartingDownload: false));
@@ -196,6 +298,18 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
             : null,
       ),
     );
+  }
+
+  static String? _confirmedLanguageHint(MediaInspection inspection) {
+    final audio = inspection.originalAudio;
+    if (audio == null ||
+        audio.selectionConfidence != AudioSelectionConfidence.confirmedOriginal) {
+      return null;
+    }
+    final raw = audio.language?.trim().toLowerCase();
+    if (raw == null || raw.isEmpty) return null;
+    final primary = raw.split(RegExp(r'[-_]')).first;
+    return RegExp(r'^[a-z]{2,3}$').hasMatch(primary) ? primary : null;
   }
 
   @override

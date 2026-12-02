@@ -10,11 +10,15 @@ import 'package:hyper_download_client/data/datasources/windows/windows_desktop_f
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
 import 'package:hyper_download_client/domain/entities/playlist_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_settings.dart';
 import 'package:hyper_download_client/domain/repositories/file_launcher_repository.dart';
 import 'package:hyper_download_client/domain/repositories/media_inspection_repository.dart';
 import 'package:hyper_download_client/domain/repositories/playlist_download_repository.dart';
 import 'package:hyper_download_client/domain/repositories/playlist_session_repository.dart';
 import 'package:hyper_download_client/domain/repositories/single_download_repository.dart';
+import 'package:hyper_download_client/domain/repositories/subtitle_settings_repository.dart';
+import 'package:hyper_download_client/domain/services/subtitle_post_processor.dart';
 import 'package:hyper_download_client/main.dart';
 
 class _TestInspectionRepo implements MediaInspectionRepository {
@@ -170,6 +174,18 @@ class _TestFileLauncher implements FileLauncherRepository {
   Future<bool> shareFile(String path) async => true;
 }
 
+class _TestSubtitleSettingsRepo implements SubtitleSettingsRepository {
+  SubtitleSettings current = const SubtitleSettings();
+
+  @override
+  Future<SubtitleSettings> load() async => current;
+
+  @override
+  Future<void> save(SubtitleSettings settings) async {
+    current = settings;
+  }
+}
+
 Future<void> _pumpApp(
   WidgetTester tester, {
   required MediaInspectionRepository inspectRepo,
@@ -177,15 +193,22 @@ Future<void> _pumpApp(
   required SingleDownloadRepository singleRepo,
   required PlaylistDownloadRepository playlistRepo,
   required FileLauncherRepository launcher,
+  bool? isAndroidOverride,
+  SubtitlePostProcessor? subtitlePostProcessorOverride,
+  SubtitleSettingsRepository? subtitleSettingsRepositoryOverride,
   Future<String?> Function()? getInitialSharedUrl,
   Stream<String>? sharedUrls,
 }) async {
   await initDependencies(
+    isAndroidOverride: isAndroidOverride,
     inspectionRepositoryOverride: inspectRepo,
     playlistSessionRepositoryOverride: sessionRepo,
     singleDownloadRepositoryOverride: singleRepo,
     playlistDownloadRepositoryOverride: playlistRepo,
     fileLauncherRepositoryOverride: launcher,
+    subtitlePostProcessorOverride: subtitlePostProcessorOverride,
+    subtitleSettingsRepositoryOverride:
+        subtitleSettingsRepositoryOverride ?? _TestSubtitleSettingsRepo(),
     platformIntentServiceOverride: PlatformIntentService(
       getInitialSharedUrl: getInitialSharedUrl ?? () async => null,
       sharedUrls: sharedUrls ?? const Stream.empty(),
@@ -283,7 +306,10 @@ void main() {
     expect(find.text('Flutter Clean Architecture Demo'), findsOneWidget);
     expect(find.text('1080p'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('start_download_button')));
+    final startBtn = find.byKey(const Key('start_download_button'));
+    await tester.ensureVisible(startBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(startBtn);
     await tester.pump();
     expect(singleRepo.lastRequest, isNotNull);
 
@@ -578,4 +604,273 @@ void main() {
       );
     });
   }
+
+  testWidgets('Windows shows optional subtitle toggle and transcription/burn phases', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final inspectRepo = _TestInspectionRepo();
+    final sessionRepo = _TestSessionRepo();
+    final singleRepo = _TestSingleDownloadRepo();
+    final playlistRepo = _TestPlaylistDownloadRepo();
+    final launcher = _TestFileLauncher();
+    addTearDown(() async {
+      await singleRepo.controller.close();
+      await playlistRepo.progressController.close();
+      await playlistRepo.sizeController.close();
+    });
+
+    inspectRepo.onInspectUrl = (_) async => UrlInspectionResult(
+      kind: InspectionTargetKind.singleVideo,
+      video: _videoInspection(),
+    );
+
+    await _pumpApp(
+      tester,
+      isAndroidOverride: false,
+      inspectRepo: inspectRepo,
+      sessionRepo: sessionRepo,
+      singleRepo: singleRepo,
+      playlistRepo: playlistRepo,
+      launcher: launcher,
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('url_input_field')),
+      'https://www.youtube.com/watch?v=vid1',
+    );
+    await tester.tap(find.byKey(const Key('analyze_url_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('burn_subtitles_toggle')), findsOneWidget);
+    expect(find.byKey(const Key('translate_subtitles_toggle')), findsOneWidget);
+
+    await tester.tap(find.text('Audio Only'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('burn_subtitles_toggle')), findsNothing);
+    expect(find.byKey(const Key('translate_subtitles_toggle')), findsNothing);
+
+    await tester.tap(find.text('Video with Sound'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subtitle_lang_ar')), findsNothing);
+    expect(find.byKey(const Key('subtitle_style_ar_msa')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('burn_subtitles_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subtitle_lang_ar')), findsOneWidget);
+    expect(find.byKey(const Key('subtitle_style_ar_msa')), findsNothing);
+    expect(find.byKey(const Key('keep_tech_terms_toggle')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('subtitle_lang_ar')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('translate_subtitles_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subtitle_style_ar_msa')), findsOneWidget);
+    expect(find.byKey(const Key('subtitle_style_ar_eg')), findsOneWidget);
+    expect(find.byKey(const Key('keep_tech_terms_toggle')), findsOneWidget);
+
+    final startBtn = find.byKey(const Key('start_download_button'));
+    await tester.ensureVisible(startBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(startBtn);
+    await tester.pump();
+    expect(singleRepo.lastRequest?.subtitleOptions.enabled, isTrue);
+    expect(singleRepo.lastRequest?.subtitleOptions.mode, SubtitleMode.translated);
+    expect(singleRepo.lastRequest?.subtitleOptions.sourceLanguageHint, 'ar');
+    expect(
+      singleRepo.lastRequest?.subtitleOptions.translationStyle,
+      SubtitleTranslationStyle.standardArabic,
+    );
+    expect(singleRepo.lastRequest?.subtitleOptions.keepTechTermsInEnglish, isTrue);
+
+    // Rapid phase transitions (Connecting -> Downloading -> Connecting -> Transcribing -> Translating -> Burning)
+    // must never trigger AnimatedSwitcher duplicate-key ErrorWidget overflows.
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.downloading,
+        downloadedBytes: 0,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.downloading,
+        downloadedBytes: 250,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.downloading,
+        downloadedBytes: 0,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(tester.takeException(), isNull);
+
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.transcribing,
+        downloadedBytes: 1000,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+        stageProgress: 0.45,
+        message: 'Transcribing audio with Whisper (45%)...',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Transcribing'), findsOneWidget);
+    expect(find.text('45%'), findsOneWidget);
+
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.translating,
+        downloadedBytes: 1000,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+        stageProgress: 0.6,
+        message: 'Translating subtitles to Standard Arabic (1/1)...',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Translating'), findsOneWidget);
+    expect(find.text('60%'), findsOneWidget);
+
+    singleRepo.controller.add(
+      const DownloadProgressEvent(
+        jobId: 'dl-1',
+        phase: DownloadPhase.burningSubtitles,
+        downloadedBytes: 1000,
+        totalBytes: 1000,
+        isTotalEstimated: false,
+        stageProgress: 0.8,
+        message: 'Burning subtitles into video (80%)...',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Burning Subtitles'), findsOneWidget);
+    expect(find.text('80%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Android hides hardcoded subtitle toggle', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final inspectRepo = _TestInspectionRepo();
+    final sessionRepo = _TestSessionRepo();
+    final singleRepo = _TestSingleDownloadRepo();
+    final playlistRepo = _TestPlaylistDownloadRepo();
+    final launcher = _TestFileLauncher();
+    addTearDown(() async {
+      await singleRepo.controller.close();
+      await playlistRepo.progressController.close();
+      await playlistRepo.sizeController.close();
+    });
+
+    inspectRepo.onInspectUrl = (_) async => UrlInspectionResult(
+      kind: InspectionTargetKind.singleVideo,
+      video: _videoInspection(),
+    );
+
+    await _pumpApp(
+      tester,
+      isAndroidOverride: true,
+      inspectRepo: inspectRepo,
+      sessionRepo: sessionRepo,
+      singleRepo: singleRepo,
+      playlistRepo: playlistRepo,
+      launcher: launcher,
+    );
+    await tester.enterText(
+      find.byKey(const Key('url_input_field')),
+      'https://www.youtube.com/watch?v=vid1',
+    );
+    await tester.tap(find.byKey(const Key('analyze_url_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('burn_subtitles_toggle')), findsNothing);
+  });
+
+  testWidgets('SubtitleSettingsDialog saves custom Groq and Gemini keys', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final inspectRepo = _TestInspectionRepo();
+    final sessionRepo = _TestSessionRepo();
+    final singleRepo = _TestSingleDownloadRepo();
+    final playlistRepo = _TestPlaylistDownloadRepo();
+    final launcher = _TestFileLauncher();
+    final settingsRepo = _TestSubtitleSettingsRepo();
+    addTearDown(() async {
+      await singleRepo.controller.close();
+      await playlistRepo.progressController.close();
+      await playlistRepo.sizeController.close();
+    });
+
+    await _pumpApp(
+      tester,
+      isAndroidOverride: false,
+      inspectRepo: inspectRepo,
+      sessionRepo: sessionRepo,
+      singleRepo: singleRepo,
+      playlistRepo: playlistRepo,
+      launcher: launcher,
+      subtitleSettingsRepositoryOverride: settingsRepo,
+    );
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('subtitle_settings_dialog')), findsOneWidget);
+
+    // Pasting a Groq API key into Free Proxy URL must be rejected cleanly.
+    await tester.enterText(
+      find.byKey(const Key('proxy_url_field')),
+      'gsk_invalid_as_url',
+    );
+    await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Enter a valid http:// or https:// URL'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('subtitle_settings_dialog')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('proxy_url_field')), '');
+    await tester.tap(find.byKey(const Key('custom_api_keys_switch')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('groq_api_key_field')),
+      'gsk_user_key',
+    );
+    await tester.enterText(
+      find.byKey(const Key('gemini_api_key_field')),
+      'AIza_user_key',
+    );
+    await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
+    await tester.pumpAndSettle();
+
+    expect(settingsRepo.current.freeProxyBaseUrl, isEmpty);
+    expect(settingsRepo.current.useCustomApiKeys, isTrue);
+    expect(settingsRepo.current.customGroqApiKey, 'gsk_user_key');
+    expect(settingsRepo.current.customGeminiApiKey, 'AIza_user_key');
+  });
 }

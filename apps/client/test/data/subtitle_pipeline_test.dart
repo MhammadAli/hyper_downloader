@@ -1,0 +1,560 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hyper_download_client/core/error/app_exception.dart';
+import 'package:hyper_download_client/data/datasources/cloud/cloud_subtitle_api_datasource.dart';
+import 'package:hyper_download_client/data/datasources/local/json_subtitle_settings_local_datasource.dart';
+import 'package:hyper_download_client/data/datasources/windows/windows_tool_paths.dart';
+import 'package:hyper_download_client/data/parsers/whisper_json_parser.dart';
+import 'package:hyper_download_client/data/repositories/subtitle_settings_repository_impl.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_settings.dart';
+import 'package:hyper_download_client/domain/services/ass_subtitle_renderer.dart';
+import 'package:hyper_download_client/domain/services/subtitle_cue_chunker.dart';
+import 'package:hyper_download_client/domain/services/subtitle_translator.dart';
+
+void main() {
+  group('WhisperJsonParser', () {
+    test('parses offsets, language, and filters non-speech markers', () {
+      final raw = jsonEncode({
+        'result': {'language': 'en'},
+        'transcription': [
+          {
+            'timestamps': {'from': '00:00:00,000', 'to': '00:00:01,500'},
+            'offsets': {'from': 0, 'to': 1500},
+            'text': ' [BLANK_AUDIO] ',
+          },
+          {
+            'timestamps': {'from': '00:00:01,500', 'to': '00:00:04,250'},
+            'offsets': {'from': 1500, 'to': 4250},
+            'text': '  Hello   world  ',
+          },
+          {
+            'timestamps': {'from': '00:00:04,500', 'to': '00:00:06,000'},
+            'text': '(music)',
+          },
+          {
+            'timestamps': {'from': '00:00:06,200', 'to': '00:00:08,750'},
+            'text': 'Second line here',
+          },
+        ],
+      });
+
+      final track = WhisperJsonParser.parseJson(raw);
+      expect(track.detectedLanguage, 'en');
+      expect(track.cues, hasLength(2));
+      expect(track.cues[0].index, 1);
+      expect(track.cues[0].startMs, 1500);
+      expect(track.cues[0].endMs, 4250);
+      expect(track.cues[0].text, 'Hello world');
+      expect(track.cues[1].index, 2);
+      expect(track.cues[1].startMs, 6200);
+      expect(track.cues[1].endMs, 8750);
+      expect(track.cues[1].text, 'Second line here');
+    });
+
+    test('parses whisper-cli -pp and ffmpeg out_time_us progress lines', () {
+      expect(
+        WhisperJsonParser.parseProgressLine('whisper_print_progress_callback: progress =  45%'),
+        closeTo(0.45, 0.0001),
+      );
+      expect(WhisperJsonParser.parseProgressLine('progress = 100%'), 1.0);
+      expect(WhisperJsonParser.parseProgressLine('unrelated line'), isNull);
+
+      expect(
+        WhisperJsonParser.parseFfmpegOutTimeFraction('out_time_us=5000000', 10.0),
+        closeTo(0.5, 0.0001),
+      );
+      expect(
+        WhisperJsonParser.parseFfmpegOutTimeFraction('out_time_ms=12000000', 10.0),
+        1.0,
+      );
+      expect(
+        WhisperJsonParser.parseFfmpegOutTimeFraction('out_time_us=5000000', 0),
+        isNull,
+      );
+    });
+  });
+
+  group('SubtitleTrack JSON round-trip & PassThroughSubtitleTranslator', () {
+    test('round-trips SubtitleTrack JSON cleanly for future translation', () async {
+      const track = SubtitleTrack(
+        detectedLanguage: 'en',
+        cues: [
+          SubtitleCue(index: 1, startMs: 100, endMs: 1800, text: 'Welcome'),
+          SubtitleCue(index: 2, startMs: 2000, endMs: 4100, text: 'مرحبا بالعالم'),
+        ],
+      );
+
+      final roundTripped = SubtitleTrack.fromJson(
+        jsonDecode(jsonEncode(track.toJson())) as Map<String, dynamic>,
+      );
+      expect(roundTripped, track);
+
+      const translator = PassThroughSubtitleTranslator();
+      final passthrough = await translator.translate(
+        track,
+        style: SubtitleTranslationStyle.standardArabic,
+      );
+      expect(passthrough, track);
+    });
+  });
+
+  group('AssSubtitleRenderer', () {
+    const renderer = AssSubtitleRenderer();
+
+    test('renders scaled landscape ASS script with word wrapping and escaping', () {
+      const track = SubtitleTrack(
+        detectedLanguage: 'en',
+        cues: [
+          SubtitleCue(
+            index: 1,
+            startMs: 500,
+            endMs: 3750,
+            text: r'Testing {braces} and \slash with a very long sentence that wraps onto two lines cleanly',
+          ),
+        ],
+      );
+
+      final ass = renderer.render(track, videoWidth: 1920, videoHeight: 1080);
+      expect(ass, contains('PlayResX: 1920'));
+      expect(ass, contains('PlayResY: 1080'));
+      expect(ass, contains('Style: Default,Segoe UI,'));
+      expect(ass, contains(r'Dialogue: 0,0:00:00.50,0:00:03.75,Default,,0,0,0,,'));
+      expect(ass, contains(r'\{braces\}'));
+      expect(ass, contains(r'\\slash'));
+      expect(ass, contains(r'\N'));
+      expect(ass, isNot(contains('\u202B')));
+    });
+
+    test('renders portrait 9:16 ASS script with Arabic text and RTL markers', () {
+      const track = SubtitleTrack(
+        detectedLanguage: 'ar',
+        cues: [
+          SubtitleCue(
+            index: 1,
+            startMs: 0,
+            endMs: 2100,
+            text: 'مرحبا بكم في هذا الفيديو القصير على الهاتف!',
+          ),
+        ],
+      );
+
+      final ass = renderer.render(track, videoWidth: 1080, videoHeight: 1920);
+      expect(ass, contains('PlayResX: 1080'));
+      expect(ass, contains('PlayResY: 1920'));
+      expect(ass, contains('مرحبا بكم'));
+      expect(ass, contains('\u202B'));
+      expect(ass, contains('\u202C'));
+      expect(ass, contains(r'\N'));
+    });
+  });
+
+  group('WindowsToolPaths.resolveSubtitleToolsFrom', () {
+    test('resolves prototype whisper-cli, model, and optional VAD', () async {
+      final tempRoot = await Directory.systemTemp.createTemp('hyperdl_sub_paths_');
+      addTearDown(() => tempRoot.delete(recursive: true));
+
+      final sep = Platform.pathSeparator;
+      final protoDir = Directory('${tempRoot.path}${sep}tools${sep}windows_media_prototype');
+      final binDir = Directory('${protoDir.path}${sep}bin');
+      final modelsDir = Directory('${protoDir.path}${sep}models');
+      await binDir.create(recursive: true);
+      await modelsDir.create(recursive: true);
+
+      final ffmpegName = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
+      final ffprobeName = Platform.isWindows ? 'ffprobe.exe' : 'ffprobe';
+      final whisperName = Platform.isWindows ? 'whisper-cli.exe' : 'whisper-cli';
+
+      final ffmpegFile = File('${binDir.path}$sep$ffmpegName')..writeAsStringSync('stub');
+      final ffprobeFile = File('${binDir.path}$sep$ffprobeName')..writeAsStringSync('stub');
+      final whisperFile = File('${binDir.path}$sep$whisperName')..writeAsStringSync('stub');
+      final modelFile = File('${modelsDir.path}${sep}ggml-large-v3-turbo-q5_0.bin')..writeAsStringSync('stub');
+      final vadFile = File('${modelsDir.path}${sep}ggml-silero-v6.2.0.bin')..writeAsStringSync('stub');
+
+      final resolved = WindowsToolPaths.resolveSubtitleToolsFrom([tempRoot], const {});
+      expect(resolved.ffmpegExe, ffmpegFile.path);
+      expect(resolved.ffprobeExe, ffprobeFile.path);
+      expect(resolved.whisperCliExe, whisperFile.path);
+      expect(resolved.whisperModelPath, modelFile.path);
+      expect(resolved.vadModelPath, vadFile.path);
+    });
+
+    test('throws ToolUnavailableException when whisper-cli or model is missing', () async {
+      final tempRoot = await Directory.systemTemp.createTemp('hyperdl_sub_missing_');
+      addTearDown(() => tempRoot.delete(recursive: true));
+
+      final sep = Platform.pathSeparator;
+      final binDir = Directory('${tempRoot.path}${sep}tools${sep}windows_media_prototype${sep}bin');
+      await binDir.create(recursive: true);
+      final ffmpegName = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
+      File('${binDir.path}$sep$ffmpegName').writeAsStringSync('stub');
+
+      expect(
+        () => WindowsToolPaths.resolveSubtitleToolsFrom([tempRoot], const {}),
+        throwsA(isA<ToolUnavailableException>()),
+      );
+    });
+  });
+
+  group('Whisper -ojf tokens, Groq verbose_json, and SubtitleCueChunker', () {
+    test('parses -ojf tokens and handles UTF-8 replacement char fallback', () {
+      final raw = jsonEncode({
+        'result': {'language': 'en'},
+        'transcription': [
+          {
+            'offsets': {'from': 0, 'to': 2400},
+            'text': ' Hello world, testing.',
+            'tokens': [
+              {
+                'text': '[_BEG_]',
+                'offsets': {'from': 0, 'to': 0},
+              },
+              {
+                'text': ' Hello',
+                'offsets': {'from': 100, 'to': 450},
+              },
+              {
+                'text': ' world',
+                'offsets': {'from': 500, 'to': 900},
+              },
+              {
+                'text': ',',
+                'offsets': {'from': 900, 'to': 920},
+              },
+              {
+                'text': ' test',
+                'offsets': {'from': 1100, 'to': 1500},
+              },
+              {
+                'text': 'ing',
+                'offsets': {'from': 1500, 'to': 1850},
+              },
+              {
+                'text': '.',
+                'offsets': {'from': 1850, 'to': 1900},
+              },
+              {
+                'text': '[_TT_100]',
+                'offsets': {'from': 1900, 'to': 1900},
+              },
+            ],
+          },
+          {
+            'offsets': {'from': 2500, 'to': 4500},
+            'text': 'مرحبا بكم',
+            'tokens': [
+              {
+                'text': ' \uFFFD',
+                'offsets': {'from': 2500, 'to': 3000},
+              },
+            ],
+          },
+        ],
+      });
+
+      final track = WhisperJsonParser.parseJson(raw);
+      expect(track.cues, hasLength(2));
+      expect(
+        track.cues[0].words.map((w) => w.text).toList(),
+        ['Hello', 'world,', 'testing.'],
+      );
+      expect(track.cues[0].words[2].startMs, 1100);
+      expect(track.cues[0].words[2].endMs, 1900);
+      expect(track.cues[1].words, isEmpty);
+    });
+
+    test('parses Groq verbose_json segments and word timestamps', () {
+      final raw = jsonEncode({
+        'language': 'arabic',
+        'duration': 5.2,
+        'words': [
+          {'word': 'هون', 'start': 0.1, 'end': 0.4},
+          {'word': 'على', 'start': 0.45, 'end': 0.7},
+          {'word': 'نفسك.', 'start': 0.75, 'end': 1.2},
+        ],
+        'segments': [
+          {'start': 0.1, 'end': 1.2, 'text': 'هون على نفسك.'},
+        ],
+      });
+
+      final track = WhisperJsonParser.parseGroqVerboseJson(raw);
+      expect(track.detectedLanguage, 'arabic');
+      expect(track.cues, hasLength(1));
+      expect(track.cues.first.startMs, 100);
+      expect(track.cues.first.endMs, 1200);
+      expect(track.cues.first.words, hasLength(3));
+    });
+
+    test('chunks long 11-sentence Arabic wall into strict <= 2 line cues', () {
+      const longArabic =
+          'هون على نفسك. والله تعالى اقول لك بس. عايز اقول لك هون على نفسك. '
+          'مفيش حاجة في الدنيا تستاهل ان انت تزعل. وان انت تيأس. '
+          'وان انت تفقد الشغف. وان انت تبيع الدنيا والآخرة علشان ولا حاجة. '
+          'كل حاجة رايحة. سبحان الله. هون على نفسك علشان مفيش حد هيهون عليك. '
+          'انت اللي لازم تخرج نفسك من اي حاجة انت فيها.';
+      const track = SubtitleTrack(
+        detectedLanguage: 'ar',
+        cues: [
+          SubtitleCue(
+            index: 1,
+            startMs: 0,
+            endMs: 22000,
+            text: longArabic,
+          ),
+        ],
+      );
+
+      const chunker = SubtitleCueChunker();
+      final landscape = chunker.chunkForDisplay(track, isPortrait: false);
+      expect(landscape.cues.length, greaterThanOrEqualTo(5));
+      for (var i = 0; i < landscape.cues.length; i++) {
+        final cue = landscape.cues[i];
+        expect(cue.index, i + 1);
+        expect(cue.endMs, greaterThan(cue.startMs));
+        if (i > 0) {
+          expect(cue.startMs, greaterThanOrEqualTo(landscape.cues[i - 1].endMs));
+        }
+        final lines = SubtitleCueChunker.wrapLines(cue.text, maxCharsPerLine: 38);
+        expect(lines.length, lessThanOrEqualTo(2));
+      }
+      expect(landscape.cues.last.endMs, 22000);
+
+      final portrait = chunker.chunkForDisplay(track, isPortrait: true);
+      for (final cue in portrait.cues) {
+        final lines = SubtitleCueChunker.wrapLines(cue.text, maxCharsPerLine: 24);
+        expect(lines.length, lessThanOrEqualTo(2));
+      }
+    });
+
+    test('chunks using word-level timestamps cleanly across punctuation', () {
+      const track = SubtitleTrack(
+        detectedLanguage: 'en',
+        cues: [
+          SubtitleCue(
+            index: 1,
+            startMs: 0,
+            endMs: 9000,
+            text:
+                'Welcome to this Flutter tutorial where we build a clean API client. '
+                'Next we add Arabic subtitle rendering with FFmpeg.',
+            words: [
+              SubtitleWord(startMs: 100, endMs: 400, text: 'Welcome'),
+              SubtitleWord(startMs: 420, endMs: 550, text: 'to'),
+              SubtitleWord(startMs: 560, endMs: 700, text: 'this'),
+              SubtitleWord(startMs: 720, endMs: 1100, text: 'Flutter'),
+              SubtitleWord(startMs: 1120, endMs: 1600, text: 'tutorial'),
+              SubtitleWord(startMs: 1620, endMs: 1900, text: 'where'),
+              SubtitleWord(startMs: 1920, endMs: 2100, text: 'we'),
+              SubtitleWord(startMs: 2120, endMs: 2400, text: 'build'),
+              SubtitleWord(startMs: 2420, endMs: 2500, text: 'a'),
+              SubtitleWord(startMs: 2520, endMs: 2900, text: 'clean'),
+              SubtitleWord(startMs: 2920, endMs: 3250, text: 'API'),
+              SubtitleWord(startMs: 3260, endMs: 3800, text: 'client.'),
+              SubtitleWord(startMs: 4300, endMs: 4650, text: 'Next'),
+              SubtitleWord(startMs: 4680, endMs: 4850, text: 'we'),
+              SubtitleWord(startMs: 4880, endMs: 5100, text: 'add'),
+              SubtitleWord(startMs: 5120, endMs: 5550, text: 'Arabic'),
+              SubtitleWord(startMs: 5580, endMs: 6100, text: 'subtitle'),
+              SubtitleWord(startMs: 6120, endMs: 6750, text: 'rendering'),
+              SubtitleWord(startMs: 6780, endMs: 7050, text: 'with'),
+              SubtitleWord(startMs: 7080, endMs: 7800, text: 'FFmpeg.'),
+            ],
+          ),
+        ],
+      );
+
+      final chunked = const SubtitleCueChunker().chunkForDisplay(
+        track,
+        isPortrait: false,
+      );
+      expect(chunked.cues.length, greaterThanOrEqualTo(2));
+      for (final cue in chunked.cues) {
+        final lines = SubtitleCueChunker.wrapLines(cue.text, maxCharsPerLine: 38);
+        expect(lines.length, lessThanOrEqualTo(2));
+      }
+      expect(chunked.cues.first.text, contains('Welcome to this Flutter'));
+      expect(chunked.cues.last.text, contains('FFmpeg.'));
+    });
+  });
+
+  group('JsonSubtitleSettingsLocalDataSource & CloudSubtitleApiDataSource', () {
+    test('saves and loads SubtitleSettings atomically', () async {
+      final dir = await Directory.systemTemp.createTemp('hyperdl_sub_settings_');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final ds = JsonSubtitleSettingsLocalDataSource(directoryOverride: dir);
+      final repo = SubtitleSettingsRepositoryImpl(ds);
+      const settings = SubtitleSettings(
+        enginePreference: SubtitleEnginePreference.cloud,
+        freeProxyBaseUrl: 'https://proxy.example.workers.dev',
+        useCustomApiKeys: true,
+        customGroqApiKey: 'gsk_test_123',
+        customGeminiApiKey: 'AIza_test_456',
+      );
+      await repo.save(settings);
+      final loaded = await repo.load();
+      expect(loaded, settings);
+    });
+
+    test('transcribes via Groq multipart and translates via Gemini/Groq loopback server', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      var return429 = false;
+      String? lastAuthHeader;
+      String? lastGeminiKeyHeader;
+      String? lastPromptBody;
+
+      server.listen((req) async {
+        final bodyBytes = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        final bodyStr = utf8.decode(bodyBytes, allowMalformed: true);
+        if (return429) {
+          req.response.statusCode = 429;
+          req.response.write(jsonEncode({
+            'error': {'message': 'Rate limit'},
+          }));
+          await req.response.close();
+          return;
+        }
+
+        if (req.uri.path == '/audio/transcriptions') {
+          lastAuthHeader = req.headers.value('authorization');
+          expect(bodyStr, contains('whisper-large-v3'));
+          req.response.statusCode = 200;
+          req.response.write(jsonEncode({
+            'language': 'en',
+            'words': [
+              {'word': 'Build', 'start': 0.1, 'end': 0.5},
+              {'word': 'an', 'start': 0.55, 'end': 0.7},
+              {'word': 'API', 'start': 0.75, 'end': 1.2},
+            ],
+            'segments': [
+              {'start': 0.1, 'end': 1.2, 'text': 'Build an API'},
+            ],
+          }));
+          await req.response.close();
+          return;
+        }
+
+        if (req.uri.path == '/models/gemini-2.5-flash:generateContent') {
+          lastGeminiKeyHeader = req.headers.value('x-goog-api-key');
+          lastPromptBody = bodyStr;
+          req.response.statusCode = 200;
+          req.response.write(jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'cues': [
+                          {'index': 1, 'text': 'ابنِ واجهة API'},
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }));
+          await req.response.close();
+          return;
+        }
+
+        if (req.uri.path == '/chat/completions') {
+          req.response.statusCode = 200;
+          req.response.write(jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode({
+                    'cues': [
+                      {'index': 1, 'text': 'اعمل API نظيف'},
+                    ],
+                  }),
+                },
+              },
+            ],
+          }));
+          await req.response.close();
+          return;
+        }
+
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp('hyperdl_cloud_test_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final audioFile = File('${tempDir.path}${Platform.pathSeparator}sample.mp3')
+        ..writeAsBytesSync(const [1, 2, 3, 4]);
+
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      final api = CloudSubtitleApiDataSource(
+        groqBaseUrl: baseUrl,
+        geminiBaseUrl: baseUrl,
+      );
+
+      const settingsWithGemini = SubtitleSettings(
+        enginePreference: SubtitleEnginePreference.cloud,
+        useCustomApiKeys: true,
+        customGroqApiKey: 'gsk_demo',
+        customGeminiApiKey: 'AIza_demo',
+      );
+
+      final track = await api.transcribeAudio(
+        audioFile: audioFile,
+        settings: settingsWithGemini,
+        durationSeconds: 30,
+        sourceLanguageHint: 'en',
+        isCancelRequested: () => false,
+        cancelSignal: Completer<void>().future,
+      );
+      expect(lastAuthHeader, 'Bearer gsk_demo');
+      expect(track.cues, hasLength(1));
+      expect(track.cues.first.text, 'Build an API');
+
+      final translatedMsa = await api.translateTrack(
+        track: track,
+        settings: settingsWithGemini,
+        style: SubtitleTranslationStyle.standardArabic,
+        keepTechTermsInEnglish: true,
+        isCancelRequested: () => false,
+        cancelSignal: Completer<void>().future,
+      );
+      expect(lastGeminiKeyHeader, 'AIza_demo');
+      expect(lastPromptBody, contains('Modern Standard Arabic'));
+      expect(translatedMsa.cues.first.text, 'ابنِ واجهة API');
+      expect(translatedMsa.cues.first.startMs, 100);
+      expect(translatedMsa.cues.first.endMs, 1200);
+
+      // Groq fallback when Gemini key is absent.
+      final settingsGroqOnly = settingsWithGemini.copyWith(customGeminiApiKey: '');
+      final translatedEg = await api.translateTrack(
+        track: track,
+        settings: settingsGroqOnly,
+        style: SubtitleTranslationStyle.egyptianArabic,
+        keepTechTermsInEnglish: true,
+        isCancelRequested: () => false,
+        cancelSignal: Completer<void>().future,
+      );
+      expect(translatedEg.cues.first.text, 'اعمل API نظيف');
+
+      // Graceful 429 handling.
+      return429 = true;
+      await expectLater(
+        () => api.transcribeAudio(
+          audioFile: audioFile,
+          settings: settingsWithGemini,
+          durationSeconds: 30,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        ),
+        throwsA(isA<ProcessExecutionException>()),
+      );
+    });
+  });
+}
