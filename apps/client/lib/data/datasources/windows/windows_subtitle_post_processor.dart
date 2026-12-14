@@ -652,8 +652,6 @@ class WindowsSubtitlePostProcessor implements SubtitlePostProcessor {
       final statusMsg = switch (options.translationStyle) {
         SubtitleTranslationStyle.standardArabic =>
           'Download completed with hardcoded Standard Arabic subtitles.',
-        SubtitleTranslationStyle.egyptianArabic =>
-          'Download completed with hardcoded Egyptian Arabic subtitles.',
         SubtitleTranslationStyle.originalVoice =>
           'Download completed with hardcoded subtitles.',
       };

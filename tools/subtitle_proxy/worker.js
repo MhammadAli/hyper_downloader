@@ -136,10 +136,6 @@ async function handleTranslate(request, env) {
     );
   }
 
-  const style =
-    payload?.style === 'egyptian_arabic'
-      ? 'egyptian_arabic'
-      : 'standard_arabic';
   const keepTech = payload?.keep_tech_terms_in_english !== false;
   const sourceLang =
     typeof payload?.source_language === 'string'
@@ -147,9 +143,7 @@ async function handleTranslate(request, env) {
       : '';
 
   const dialectRule =
-    style === 'egyptian_arabic'
-      ? 'Translate naturally into conversational Egyptian Arabic (العامية المصرية), concise for video subtitles.'
-      : 'Translate cleanly into clear, natural Modern Standard Arabic (العربية الفصحى المعاصرة). Do NOT use regional slang.';
+    'Translate cleanly into clear, natural Modern Standard Arabic (العربية الفصحى المعاصرة). Do NOT use regional slang.';
   const techRule = keepTech
     ? 'Keep software, programming, engineering, AI, and brand/product technical terms in English as-is (e.g. API, Flutter, Docker, Backend, Framework, Git, Server, Database, AI, Prompt) inside the Arabic text.'
     : 'Translate technical terms into natural Arabic.';

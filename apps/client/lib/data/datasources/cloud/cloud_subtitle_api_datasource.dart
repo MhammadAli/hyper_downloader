@@ -139,9 +139,7 @@ class CloudSubtitleApiDataSource {
     final totalBatches = (totalCues / batchSize).ceil();
     final translatedTextByIndex = <int, String>{};
 
-    final styleLabel = style == SubtitleTranslationStyle.egyptianArabic
-        ? 'Egyptian Arabic'
-        : 'Standard Arabic';
+    const styleLabel = 'Standard Arabic';
 
     for (var batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
       if (isCancelRequested()) {
@@ -552,9 +550,7 @@ class CloudSubtitleApiDataSource {
   }) async {
     final uri = Uri.parse(_joinUrl(proxyBaseUrl, '/v1/translate'));
     final requestBody = jsonEncode({
-      'style': style == SubtitleTranslationStyle.egyptianArabic
-          ? 'egyptian_arabic'
-          : 'standard_arabic',
+      'style': 'standard_arabic',
       'keep_tech_terms_in_english': keepTechTermsInEnglish,
       if (sourceLanguage != null && sourceLanguage.trim().isNotEmpty)
         'source_language': sourceLanguage.trim(),
@@ -589,9 +585,8 @@ class CloudSubtitleApiDataSource {
     required bool keepTechTermsInEnglish,
     String? sourceLanguage,
   }) {
-    final dialectRule = style == SubtitleTranslationStyle.egyptianArabic
-        ? 'Translate naturally into conversational Egyptian Arabic (العامية المصرية), concise and natural for spoken video subtitles.'
-        : 'Translate cleanly into clear, natural Modern Standard Arabic (العربية الفصحى المعاصرة). Do NOT use regional slang.';
+    const dialectRule =
+        'Translate cleanly into clear, natural Modern Standard Arabic (العربية الفصحى المعاصرة). Do NOT use regional slang.';
     final techRule = keepTechTermsInEnglish
         ? 'Keep software, programming, engineering, AI, and brand/product technical terms in English as-is (e.g., API, Flutter, Docker, Backend, Frontend, Framework, Git, Server, Database, Cloud, AI, LLM, UI/UX, Prompt) inside the Arabic sentences.'
         : 'Translate technical concepts into natural Arabic where standard terms exist.';

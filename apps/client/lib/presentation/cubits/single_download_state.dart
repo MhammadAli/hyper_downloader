@@ -1,7 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
-import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 
 const Object _unset = Object();
 
@@ -15,8 +14,6 @@ class SingleDownloadState extends Equatable {
   final bool burnSubtitles;
   final bool translateSubtitles;
   final String? subtitleLanguageOverride;
-  final SubtitleTranslationStyle subtitleTranslationStyle;
-  final bool keepTechTermsInEnglish;
   final String? activeJobId;
   final bool isStartingDownload;
   final bool isPaused;
@@ -33,8 +30,6 @@ class SingleDownloadState extends Equatable {
     this.burnSubtitles = false,
     this.translateSubtitles = false,
     this.subtitleLanguageOverride,
-    this.subtitleTranslationStyle = SubtitleTranslationStyle.standardArabic,
-    this.keepTechTermsInEnglish = true,
     this.activeJobId,
     this.isStartingDownload = false,
     this.isPaused = false,
@@ -137,8 +132,6 @@ class SingleDownloadState extends Equatable {
     bool? burnSubtitles,
     bool? translateSubtitles,
     Object? subtitleLanguageOverride = _unset,
-    SubtitleTranslationStyle? subtitleTranslationStyle,
-    bool? keepTechTermsInEnglish,
     Object? activeJobId = _unset,
     bool? isStartingDownload,
     bool? isPaused,
@@ -166,10 +159,6 @@ class SingleDownloadState extends Equatable {
           identical(subtitleLanguageOverride, _unset)
           ? this.subtitleLanguageOverride
           : subtitleLanguageOverride as String?,
-      subtitleTranslationStyle:
-          subtitleTranslationStyle ?? this.subtitleTranslationStyle,
-      keepTechTermsInEnglish:
-          keepTechTermsInEnglish ?? this.keepTechTermsInEnglish,
       activeJobId: identical(activeJobId, _unset)
           ? this.activeJobId
           : activeJobId as String?,
@@ -195,8 +184,6 @@ class SingleDownloadState extends Equatable {
     burnSubtitles,
     translateSubtitles,
     subtitleLanguageOverride,
-    subtitleTranslationStyle,
-    keepTechTermsInEnglish,
     activeJobId,
     isStartingDownload,
     isPaused,

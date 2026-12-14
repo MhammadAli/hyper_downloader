@@ -52,8 +52,6 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
         burnSubtitles: false,
         translateSubtitles: false,
         subtitleLanguageOverride: null,
-        subtitleTranslationStyle: SubtitleTranslationStyle.standardArabic,
-        keepTechTermsInEnglish: true,
       ),
     );
   }
@@ -94,22 +92,12 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
 
   void setTranslateSubtitles(bool enabled) {
     if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
-    if (enabled) {
-      final style =
-          state.subtitleTranslationStyle ==
-              SubtitleTranslationStyle.originalVoice
-          ? SubtitleTranslationStyle.standardArabic
-          : state.subtitleTranslationStyle;
-      emit(
-        state.copyWith(
-          burnSubtitles: true,
-          translateSubtitles: true,
-          subtitleTranslationStyle: style,
-        ),
-      );
-    } else {
-      emit(state.copyWith(translateSubtitles: false));
-    }
+    emit(
+      state.copyWith(
+        burnSubtitles: enabled ? true : state.burnSubtitles,
+        translateSubtitles: enabled,
+      ),
+    );
   }
 
   void setSubtitleLanguageOverride(String? languageCode) {
@@ -121,26 +109,6 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
             (trimmed == null || trimmed.isEmpty) ? null : trimmed,
       ),
     );
-  }
-
-  void setSubtitleTranslationStyle(SubtitleTranslationStyle style) {
-    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
-    if (style == SubtitleTranslationStyle.originalVoice) {
-      emit(state.copyWith(translateSubtitles: false));
-    } else {
-      emit(
-        state.copyWith(
-          burnSubtitles: true,
-          translateSubtitles: true,
-          subtitleTranslationStyle: style,
-        ),
-      );
-    }
-  }
-
-  void setKeepTechTermsInEnglish(bool keepEnglish) {
-    if (!state.supportsHardcodedSubtitles || state.isDownloadActive) return;
-    emit(state.copyWith(keepTechTermsInEnglish: keepEnglish));
   }
 
   Future<void> startDownload() async {
@@ -168,15 +136,9 @@ class SingleDownloadCubit extends Cubit<SingleDownloadState> {
         sourceLanguageHint: effectiveLanguageHint,
       );
     } else {
-      final arabicStyle =
-          state.subtitleTranslationStyle ==
-              SubtitleTranslationStyle.originalVoice
-          ? SubtitleTranslationStyle.standardArabic
-          : state.subtitleTranslationStyle;
       subtitleOptions = SubtitleOptions.translatedArabic(
-        style: arabicStyle,
         sourceLanguageHint: effectiveLanguageHint,
-        keepTechTermsInEnglish: state.keepTechTermsInEnglish,
+        keepTechTermsInEnglish: true,
       );
     }
 

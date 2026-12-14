@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/media_entities.dart';
-import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_cubit.dart';
 import 'package:hyper_download_client/presentation/cubits/single_download_state.dart';
 import 'package:hyper_download_client/presentation/widgets/common/section_card.dart';
@@ -134,13 +133,9 @@ class QualitySelectionCard extends StatelessWidget {
                 translateEnabled: state.translateSubtitles,
                 locked: state.isDownloadActive,
                 selectedLanguage: state.subtitleLanguageOverride,
-                translationStyle: state.subtitleTranslationStyle,
-                keepTechTermsInEnglish: state.keepTechTermsInEnglish,
                 onBurnChanged: cubit.setBurnSubtitles,
                 onTranslateChanged: cubit.setTranslateSubtitles,
                 onLanguageChanged: cubit.setSubtitleLanguageOverride,
-                onStyleChanged: cubit.setSubtitleTranslationStyle,
-                onKeepTechTermsChanged: cubit.setKeepTechTermsInEnglish,
               ),
             ],
           ],
@@ -154,26 +149,18 @@ class _SubtitleOptionTile extends StatelessWidget {
   final bool translateEnabled;
   final bool locked;
   final String? selectedLanguage;
-  final SubtitleTranslationStyle translationStyle;
-  final bool keepTechTermsInEnglish;
   final ValueChanged<bool> onBurnChanged;
   final ValueChanged<bool> onTranslateChanged;
   final ValueChanged<String?> onLanguageChanged;
-  final ValueChanged<SubtitleTranslationStyle> onStyleChanged;
-  final ValueChanged<bool> onKeepTechTermsChanged;
 
   const _SubtitleOptionTile({
     required this.burnEnabled,
     required this.translateEnabled,
     required this.locked,
     required this.selectedLanguage,
-    required this.translationStyle,
-    required this.keepTechTermsInEnglish,
     required this.onBurnChanged,
     required this.onTranslateChanged,
     required this.onLanguageChanged,
-    required this.onStyleChanged,
-    required this.onKeepTechTermsChanged,
   });
 
   @override
@@ -298,74 +285,12 @@ class _SubtitleOptionTile extends StatelessWidget {
                 ),
               ),
               subtitle: Text(
-                'Optional · translates transcribed cues into Arabic via Cloud API',
+                'Optional · translates into Standard Arabic (فصحى) via Cloud API (keeps technical terms in English)',
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
               ),
             ),
-            if (translateEnabled)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          'Arabic style:',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        ChoiceChip(
-                          key: const Key('subtitle_style_ar_msa'),
-                          label: const Text('Standard Arabic (فصحى)'),
-                          selected:
-                              translationStyle !=
-                              SubtitleTranslationStyle.egyptianArabic,
-                          onSelected: locked
-                              ? null
-                              : (_) => onStyleChanged(
-                                  SubtitleTranslationStyle.standardArabic,
-                                ),
-                        ),
-                        ChoiceChip(
-                          key: const Key('subtitle_style_ar_eg'),
-                          label: const Text('Egyptian Arabic (مصري)'),
-                          selected:
-                              translationStyle ==
-                              SubtitleTranslationStyle.egyptianArabic,
-                          onSelected: locked
-                              ? null
-                              : (_) => onStyleChanged(
-                                  SubtitleTranslationStyle.egyptianArabic,
-                                ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    CheckboxListTile(
-                      key: const Key('keep_tech_terms_toggle'),
-                      value: keepTechTermsInEnglish,
-                      onChanged: locked
-                          ? null
-                          : (val) => onKeepTechTermsChanged(val ?? true),
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: Text(
-                        'Keep technical terms in English (API, Flutter, AI...)',
-                        style: textTheme.bodySmall,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
           ],
         ),
       ),

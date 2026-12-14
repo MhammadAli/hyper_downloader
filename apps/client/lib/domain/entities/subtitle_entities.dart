@@ -5,7 +5,7 @@ import 'package:hyper_download_client/domain/entities/download_entities.dart';
 enum SubtitleMode { originalVoice, translated }
 
 /// Output style for generated subtitles.
-enum SubtitleTranslationStyle { originalVoice, standardArabic, egyptianArabic }
+enum SubtitleTranslationStyle { originalVoice, standardArabic }
 
 /// User configuration for optional subtitle generation and burn-in.
 class SubtitleOptions extends Equatable {
@@ -41,7 +41,7 @@ class SubtitleOptions extends Equatable {
       targetLanguage = null;
 
   const SubtitleOptions.translatedArabic({
-    required SubtitleTranslationStyle style,
+    SubtitleTranslationStyle style = SubtitleTranslationStyle.standardArabic,
     this.sourceLanguageHint,
     this.keepTechTermsInEnglish = true,
   }) : assert(style != SubtitleTranslationStyle.originalVoice),

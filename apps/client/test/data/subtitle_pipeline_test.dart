@@ -540,15 +540,15 @@ void main() {
 
       // Groq fallback when Gemini key is absent.
       final settingsGroqOnly = settingsWithGemini.copyWith(customGeminiApiKey: '');
-      final translatedEg = await api.translateTrack(
+      final translatedGroq = await api.translateTrack(
         track: track,
         settings: settingsGroqOnly,
-        style: SubtitleTranslationStyle.egyptianArabic,
+        style: SubtitleTranslationStyle.standardArabic,
         keepTechTermsInEnglish: true,
         isCancelRequested: () => false,
         cancelSignal: Completer<void>().future,
       );
-      expect(translatedEg.cues.first.text, 'اعمل API نظيف');
+      expect(translatedGroq.cues.first.text, 'اعمل API نظيف');
       expect(lastGroqChatBody?['model'], 'openai/gpt-oss-120b');
       expect(lastGroqChatBody?['max_completion_tokens'], 2500);
       expect(lastGroqChatBody?['reasoning_effort'], 'low');

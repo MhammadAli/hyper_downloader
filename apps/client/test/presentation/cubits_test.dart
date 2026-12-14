@@ -494,7 +494,6 @@ void main() {
       cubit.setTranslateSubtitles(true);
       expect(cubit.state.burnSubtitles, isTrue);
       expect(cubit.state.translateSubtitles, isTrue);
-      cubit.setKeepTechTermsInEnglish(true);
       await cubit.startDownload();
       expect(repo.lastRequest?.subtitleOptions.mode, SubtitleMode.translated);
       expect(
@@ -557,10 +556,6 @@ void main() {
       expect(cubit.state.burnSubtitles, isFalse);
       expect(cubit.state.translateSubtitles, isFalse);
       expect(cubit.state.subtitleLanguageOverride, isNull);
-      expect(
-        cubit.state.subtitleTranslationStyle,
-        SubtitleTranslationStyle.standardArabic,
-      );
     });
   });
 

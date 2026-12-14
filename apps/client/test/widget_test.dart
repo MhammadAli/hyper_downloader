@@ -667,9 +667,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('translate_subtitles_toggle')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('subtitle_style_ar_msa')), findsOneWidget);
-    expect(find.byKey(const Key('subtitle_style_ar_eg')), findsOneWidget);
-    expect(find.byKey(const Key('keep_tech_terms_toggle')), findsOneWidget);
+    expect(find.byKey(const Key('subtitle_style_ar_msa')), findsNothing);
+    expect(find.byKey(const Key('subtitle_style_ar_eg')), findsNothing);
+    expect(find.byKey(const Key('keep_tech_terms_toggle')), findsNothing);
 
     final startBtn = find.byKey(const Key('start_download_button'));
     await tester.ensureVisible(startBtn);
