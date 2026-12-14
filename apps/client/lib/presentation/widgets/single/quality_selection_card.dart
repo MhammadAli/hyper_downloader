@@ -210,7 +210,7 @@ class _SubtitleOptionTile extends StatelessWidget {
                 ),
               ),
               subtitle: Text(
-                'Transcribe & burn original voice (1–2 lines · re-encodes video)',
+                "Add captions in the video's original language",
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -285,7 +285,7 @@ class _SubtitleOptionTile extends StatelessWidget {
                 ),
               ),
               subtitle: Text(
-                'Optional · translates into Standard Arabic (فصحى) via Cloud API (keeps technical terms in English)',
+                'Automatically translate captions into Standard Arabic (فصحى)',
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),

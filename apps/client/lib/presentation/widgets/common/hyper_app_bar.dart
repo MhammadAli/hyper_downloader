@@ -23,7 +23,7 @@ class HyperAppBar extends StatelessWidget implements PreferredSizeWidget {
             child: IconButton(
               key: const Key('open_settings_button'),
               icon: const Icon(Icons.tune_rounded),
-              tooltip: 'Subtitle & API Settings',
+              tooltip: 'Subtitle Settings',
               onPressed: onOpenSettings,
             ),
           ),

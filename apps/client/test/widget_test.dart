@@ -818,7 +818,10 @@ void main() {
     final singleRepo = _TestSingleDownloadRepo();
     final playlistRepo = _TestPlaylistDownloadRepo();
     final launcher = _TestFileLauncher();
-    final settingsRepo = _TestSubtitleSettingsRepo();
+    final settingsRepo = _TestSubtitleSettingsRepo()
+      ..current = const SubtitleSettings(
+        freeProxyBaseUrl: 'https://proxy.example.workers.dev',
+      );
     addTearDown(() async {
       await singleRepo.controller.close();
       await playlistRepo.progressController.close();
@@ -839,21 +842,8 @@ void main() {
     await tester.tap(find.byKey(const Key('open_settings_button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('subtitle_settings_dialog')), findsOneWidget);
+    expect(find.byKey(const Key('proxy_url_field')), findsNothing);
 
-    // Pasting a Groq API key into Free Proxy URL must be rejected cleanly.
-    await tester.enterText(
-      find.byKey(const Key('proxy_url_field')),
-      'gsk_invalid_as_url',
-    );
-    await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Enter a valid http:// or https:// URL'),
-      findsOneWidget,
-    );
-    expect(find.byKey(const Key('subtitle_settings_dialog')), findsOneWidget);
-
-    await tester.enterText(find.byKey(const Key('proxy_url_field')), '');
     await tester.tap(find.byKey(const Key('custom_api_keys_switch')));
     await tester.pumpAndSettle();
 
@@ -868,7 +858,10 @@ void main() {
     await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
     await tester.pumpAndSettle();
 
-    expect(settingsRepo.current.freeProxyBaseUrl, isEmpty);
+    expect(
+      settingsRepo.current.freeProxyBaseUrl,
+      'https://proxy.example.workers.dev',
+    );
     expect(settingsRepo.current.useCustomApiKeys, isTrue);
     expect(settingsRepo.current.customGroqApiKey, 'gsk_user_key');
     expect(settingsRepo.current.customGeminiApiKey, 'AIza_user_key');

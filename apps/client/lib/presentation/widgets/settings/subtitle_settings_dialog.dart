@@ -29,21 +29,16 @@ class _SubtitleSettingsDialog extends StatefulWidget {
 class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
   late SubtitleEnginePreference _engine;
   late bool _useCustomKeys;
-  late final TextEditingController _proxyUrlController;
   late final TextEditingController _groqKeyController;
   late final TextEditingController _geminiKeyController;
   bool _obscureGroq = true;
   bool _obscureGemini = true;
-  String? _proxyUrlError;
 
   @override
   void initState() {
     super.initState();
     _engine = widget.initialSettings.enginePreference;
     _useCustomKeys = widget.initialSettings.useCustomApiKeys;
-    _proxyUrlController = TextEditingController(
-      text: widget.initialSettings.freeProxyBaseUrl,
-    );
     _groqKeyController = TextEditingController(
       text: widget.initialSettings.customGroqApiKey,
     );
@@ -54,35 +49,15 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
 
   @override
   void dispose() {
-    _proxyUrlController.dispose();
     _groqKeyController.dispose();
     _geminiKeyController.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    final proxyText = _proxyUrlController.text.trim();
-    if (proxyText.isNotEmpty) {
-      final parsed = Uri.tryParse(proxyText);
-      final validScheme =
-          parsed != null &&
-          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
-          parsed.host.trim().isNotEmpty;
-      if (!validScheme) {
-        setState(() {
-          _proxyUrlError =
-              'Enter a valid http:// or https:// URL (paste API keys under Custom API Keys below).';
-        });
-        return;
-      }
-    }
-    if (_proxyUrlError != null) {
-      setState(() => _proxyUrlError = null);
-    }
-
     final updated = SubtitleSettings(
       enginePreference: _engine,
-      freeProxyBaseUrl: proxyText,
+      freeProxyBaseUrl: widget.initialSettings.freeProxyBaseUrl,
       useCustomApiKeys: _useCustomKeys,
       customGroqApiKey: _groqKeyController.text.trim(),
       customGeminiApiKey: _geminiKeyController.text.trim(),
@@ -107,7 +82,7 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
         children: [
           Icon(Icons.tune_rounded, size: 22),
           SizedBox(width: 10),
-          Text('Subtitle & API Settings'),
+          Text('Subtitle Settings'),
         ],
       ),
       content: ConstrainedBox(
@@ -118,7 +93,7 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Transcription Engine',
+                'Subtitle Mode',
                 style: textTheme.labelLarge?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -133,11 +108,11 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
                   ),
                   ButtonSegment(
                     value: SubtitleEnginePreference.cloud,
-                    label: Text('Cloud (Groq)'),
+                    label: Text('Online'),
                   ),
                   ButtonSegment(
                     value: SubtitleEnginePreference.localOffline,
-                    label: Text('Offline (Local)'),
+                    label: Text('Offline'),
                   ),
                 ],
                 selected: {_engine},
@@ -147,35 +122,15 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
                   }
                 },
               ),
-              const SizedBox(height: 16),
-              TextField(
-                key: const Key('proxy_url_field'),
-                controller: _proxyUrlController,
-                onChanged: (_) {
-                  if (_proxyUrlError != null) {
-                    setState(() => _proxyUrlError = null);
-                  }
-                },
-                decoration: InputDecoration(
-                  labelText: 'Free Proxy URL (Optional)',
-                  hintText: 'https://your-worker.workers.dev',
-                  helperText:
-                      'Optional Cloudflare Worker URL (https://...) for sharing without exposing your keys (15-min cap). Leave empty when using Custom API Keys below.',
-                  helperMaxLines: 3,
-                  errorText: _proxyUrlError,
-                  errorMaxLines: 2,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
               const SizedBox(height: 14),
               SwitchListTile(
                 key: const Key('custom_api_keys_switch'),
                 contentPadding: EdgeInsets.zero,
                 value: _useCustomKeys,
                 onChanged: (val) => setState(() => _useCustomKeys = val),
-                title: const Text('Use Custom API Keys'),
+                title: const Text('Use My Own Keys'),
                 subtitle: const Text(
-                  'Removes the 15-minute video limit and calls APIs directly from your device.',
+                  'Removes the 15-minute video limit for longer videos.',
                 ),
               ),
               if (_useCustomKeys) ...[
@@ -185,7 +140,7 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
                   controller: _groqKeyController,
                   obscureText: _obscureGroq,
                   decoration: InputDecoration(
-                    labelText: 'Groq API Key (Whisper large-v3)',
+                    labelText: 'Groq Key (Speech Recognition)',
                     hintText: 'gsk_...',
                     helperText: 'Free at console.groq.com · No credit card',
                     border: const OutlineInputBorder(),
@@ -206,10 +161,10 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
                   controller: _geminiKeyController,
                   obscureText: _obscureGemini,
                   decoration: InputDecoration(
-                    labelText: 'Gemini API Key (Optional, Arabic Translation)',
+                    labelText: 'Gemini Key (Optional · Arabic Translation)',
                     hintText: 'AIza...',
                     helperText:
-                        'Free at aistudio.google.com · No credit card · Falls back to Groq LLM if empty',
+                        'Free at aistudio.google.com · No credit card · Optional',
                     helperMaxLines: 2,
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
@@ -226,7 +181,7 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
               ],
               const SizedBox(height: 8),
               Text(
-                'Keys are stored locally on your device only.',
+                'Saved privately on your device only.',
                 style: textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),

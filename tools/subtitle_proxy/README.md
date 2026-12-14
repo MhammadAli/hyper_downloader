@@ -18,8 +18,8 @@ npx wrangler secret put GEMINI_API_KEY
 npx wrangler deploy
 ```
 
-After `wrangler deploy`, copy the `https://hyperdownload-subtitle-proxy.<your-subdomain>.workers.dev` URL into:
-- **Subtitle & API Settings → Free Proxy URL** inside the app, or
-- the `HYPERDL_SUBTITLE_PROXY_URL` environment variable.
+After `wrangler deploy`, pass your `https://hyperdownload-subtitle-proxy.<your-subdomain>.workers.dev` URL at release build time or via the environment variable (so end users never see a proxy URL field in Settings):
+- Release build: `--dart-define=HYPERDL_SUBTITLE_PROXY_URL=https://hyperdownload-subtitle-proxy.<your-subdomain>.workers.dev`
+- Local runtime: `HYPERDL_SUBTITLE_PROXY_URL` environment variable
 
-Users who enable **Use Custom API Keys** in Settings bypass the proxy and the 15-minute limit completely.
+Users who enable **Use My Own Keys** in Subtitle Settings bypass the proxy and the 15-minute limit completely.
