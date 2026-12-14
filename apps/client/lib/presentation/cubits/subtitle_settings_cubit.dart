@@ -37,9 +37,12 @@ class SubtitleSettingsState extends Equatable {
 
 class SubtitleSettingsCubit extends Cubit<SubtitleSettingsState> {
   final SubtitleSettingsRepository _repository;
+  final bool supportsOfflineMode;
 
-  SubtitleSettingsCubit(this._repository)
-    : super(const SubtitleSettingsState());
+  SubtitleSettingsCubit(
+    this._repository, {
+    this.supportsOfflineMode = true,
+  }) : super(const SubtitleSettingsState());
 
   Future<void> initialize() async {
     emit(state.copyWith(isLoading: true, clearError: true));

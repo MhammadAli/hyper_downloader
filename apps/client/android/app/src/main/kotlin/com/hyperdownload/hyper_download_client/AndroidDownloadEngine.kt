@@ -16,8 +16,10 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 @Keep
 interface PythonStringCallback {
@@ -98,11 +100,16 @@ object AndroidDownloadEngine {
         val requestJson: String,
         val title: String,
         val stagingDir: String,
+        val deferExportForSubtitles: Boolean = false,
         var isRunning: Boolean,
         var cancelRequested: Boolean = false,
         var downloadedBytes: Long = 0L,
         var totalBytes: Long? = null,
         var lastPhase: String = "Analyzing",
+        var stagedVideoPath: String? = null,
+        var isBurningSubtitles: Boolean = false,
+        var activeSubprocess: Process? = null,
+        var burnCancelFlag: AtomicBoolean? = null,
     )
 
     private data class PlaylistRuntimeRecord(
@@ -243,6 +250,8 @@ object AndroidDownloadEngine {
 
         val reqObj = JSONObject(requestJson)
         val title = reqObj.optString("title").takeIf { it.isNotBlank() } ?: "Media Download"
+        val deferExport =
+            reqObj.optJSONObject("subtitle_options")?.optBoolean("enabled", false) == true
         val jobId = UUID.randomUUID().toString()
         val stagingDir = File(stagingBaseDir(appCtx), "single_$jobId").apply { mkdirs() }
         if (prevStaleStaging != null && prevStaleStaging != stagingDir.absolutePath) {
@@ -254,6 +263,7 @@ object AndroidDownloadEngine {
             requestJson = requestJson,
             title = title,
             stagingDir = stagingDir.absolutePath,
+            deferExportForSubtitles = deferExport,
             isRunning = true,
         )
         synchronized(stateLock) {
@@ -282,9 +292,26 @@ object AndroidDownloadEngine {
                 throw IllegalStateException("Download job '$jobId' is not currently running.")
             }
             current.cancelRequested = true
+            current.burnCancelFlag?.set(true)
             current
         }
+        runCatching { record.activeSubprocess?.destroyForcibly() }
         runCatching { workerModule(appCtx).callAttr("cancel_job", record.jobId) }
+
+        val shouldFinalizeDartSubtitleCancel = synchronized(stateLock) {
+            record.stagedVideoPath != null && !record.isBurningSubtitles && record.isRunning
+        }
+        if (shouldFinalizeDartSubtitleCancel) {
+            cleanupSubtitleTempArtifacts(File(record.stagingDir))
+            emitSingleCanceled(
+                appCtx = appCtx,
+                record = record,
+                downloadedBytes = record.downloadedBytes,
+                totalBytes = record.totalBytes,
+                isEstimated = false,
+                message = "Subtitle generation canceled. Downloaded video was preserved.",
+            )
+        }
     }
 
     fun resumeDownload(context: Context, jobId: String): String {
@@ -300,6 +327,9 @@ object AndroidDownloadEngine {
             }
             current.isRunning = true
             current.cancelRequested = false
+            current.stagedVideoPath = null
+            current.isBurningSubtitles = false
+            current.burnCancelFlag = null
             current
         }
         persistSingleCheckpoint(appCtx, record, "running")
@@ -359,26 +389,14 @@ object AndroidDownloadEngine {
                 val dl = resultObj.optLong("downloaded_bytes", record.downloadedBytes)
                 val tot = if (resultObj.isNull("total_bytes")) record.totalBytes else resultObj.optLong("total_bytes")
                 val est = resultObj.optBoolean("is_total_estimated", false)
-                synchronized(stateLock) {
-                    record.isRunning = false
-                    record.lastPhase = "Canceled"
-                }
-                persistSingleCheckpoint(appCtx, record, "canceled")
-                emitDownloadEvent(
-                    JSONObject().apply {
-                        put("job_id", record.jobId)
-                        put("phase", "Canceled")
-                        put("downloaded_bytes", dl)
-                        put("total_bytes", tot ?: JSONObject.NULL)
-                        put("is_total_estimated", est)
-                        put("speed_bytes_per_sec", JSONObject.NULL)
-                        put("eta_seconds", JSONObject.NULL)
-                        put("output_path", JSONObject.NULL)
-                        put("message", "Download canceled. Partial data preserved for resume.")
-                    }.toString(),
+                emitSingleCanceled(
+                    appCtx = appCtx,
+                    record = record,
+                    downloadedBytes = dl,
+                    totalBytes = tot,
+                    isEstimated = est,
+                    message = "Download canceled. Partial data preserved for resume.",
                 )
-                TransferNotificationManager.clearProgressNotification(appCtx)
-                notifyIdleIfNoWork(appCtx)
                 return@execute
             }
 
@@ -386,77 +404,68 @@ object AndroidDownloadEngine {
                 val ok = resultObj.getJSONObject("ok")
                 val stagedPath = ok.getString("output_path")
                 val stagedFile = File(stagedPath)
+                if (record.deferExportForSubtitles && downloadEventEmitter != null) {
+                    val stagedBytes = stagedFile.length().coerceAtLeast(0L)
+                    synchronized(stateLock) {
+                        record.stagedVideoPath = stagedPath
+                        record.downloadedBytes = stagedBytes
+                        record.totalBytes = stagedBytes
+                        record.lastPhase = "Transcribing"
+                    }
+                    persistSingleCheckpoint(appCtx, record, "running")
+                    maybeUpdateSingleNotification(
+                        appCtx = appCtx,
+                        title = record.title,
+                        phase = "Transcribing",
+                        downloaded = stagedBytes,
+                        total = stagedBytes,
+                        speedBps = null,
+                        message = "Preparing video for subtitle generation...",
+                        stageProgress = 0.0,
+                    )
+                    emitDownloadEvent(
+                        JSONObject().apply {
+                            put("job_id", record.jobId)
+                            put("phase", "Transcribing")
+                            put("downloaded_bytes", stagedBytes)
+                            put("total_bytes", stagedBytes)
+                            put("is_total_estimated", false)
+                            put("speed_bytes_per_sec", JSONObject.NULL)
+                            put("eta_seconds", JSONObject.NULL)
+                            put("stage_progress", 0.0)
+                            put("output_path", stagedPath)
+                            put("message", "Preparing video for subtitle generation...")
+                        }.toString(),
+                    )
+                    return@execute
+                }
+
                 try {
                     val reqObj = JSONObject(record.requestJson)
                     val title = reqObj.optString("title").takeIf { it.isNotBlank() }
                         ?: stagedFile.nameWithoutExtension
                     val ext = stagedFile.extension.ifBlank { "mp4" }
-                    val safeFileName = "${AndroidMediaStoreExporter.sanitizeSegment(title, 110)}.$ext"
-                    val exported = AndroidMediaStoreExporter.exportFile(
-                        context = appCtx,
-                        stagedFile = stagedFile,
-                        desiredFileName = safeFileName,
-                        playlistSubfolder = null,
-                    )
-                    runCatching { File(record.stagingDir).deleteRecursively() }
-                    synchronized(stateLock) {
-                        record.isRunning = false
-                        record.downloadedBytes = exported.verifiedBytes
-                        record.totalBytes = exported.verifiedBytes
-                        record.lastPhase = "Completed"
+                    val fallbackMsg = if (record.deferExportForSubtitles) {
+                        "Download completed (app closed before subtitle processing)."
+                    } else {
+                        null
                     }
-                    clearSingleCheckpoint(appCtx)
-                    emitDownloadEvent(
-                        JSONObject().apply {
-                            put("job_id", record.jobId)
-                            put("phase", "Completed")
-                            put("downloaded_bytes", exported.verifiedBytes)
-                            put("total_bytes", exported.verifiedBytes)
-                            put("is_total_estimated", false)
-                            put("speed_bytes_per_sec", JSONObject.NULL)
-                            put("eta_seconds", 0)
-                            put("output_path", exported.displayPath)
-                            val folderLabel = if (AndroidMediaStoreExporter.isAudioFileName(safeFileName)) {
-                                "HyperDownload/Audio"
-                            } else {
-                                "HyperDownload/Videos"
-                            }
-                            put("message", "Saved to $folderLabel.")
-                        }.toString(),
-                    )
-                    TransferNotificationManager.clearProgressNotification(appCtx)
-                    TransferNotificationManager.showTerminalNotification(
-                        context = appCtx,
-                        title = "Download completed",
-                        contentText = safeFileName,
-                        isError = false,
+                    exportAndCompleteSingleJob(
+                        appCtx = appCtx,
+                        record = record,
+                        fileToExport = stagedFile,
+                        desiredFileName = "${AndroidMediaStoreExporter.sanitizeSegment(title, 110)}.$ext",
+                        completionMessage = fallbackMsg,
                     )
                 } catch (exportErr: Throwable) {
-                    synchronized(stateLock) {
-                        record.isRunning = false
-                        record.lastPhase = "Failed"
-                    }
-                    persistSingleCheckpoint(appCtx, record, "failed")
                     val msg = "MediaStore export failed: ${exportErr.message ?: exportErr}"
-                    emitDownloadEvent(
-                        JSONObject().apply {
-                            put("job_id", record.jobId)
-                            put("phase", "Failed")
-                            put("downloaded_bytes", record.downloadedBytes)
-                            put("total_bytes", record.totalBytes ?: JSONObject.NULL)
-                            put("is_total_estimated", false)
-                            put("speed_bytes_per_sec", JSONObject.NULL)
-                            put("eta_seconds", JSONObject.NULL)
-                            put("output_path", JSONObject.NULL)
-                            put("message", msg)
-                        }.toString(),
-                    )
-                    TransferNotificationManager.clearProgressNotification(appCtx)
-                    TransferNotificationManager.showTerminalNotification(
-                        context = appCtx,
-                        title = "Download failed",
-                        contentText = msg,
-                        isError = true,
+                    emitSingleFailed(
+                        appCtx = appCtx,
+                        record = record,
+                        downloadedBytes = record.downloadedBytes,
+                        totalBytes = record.totalBytes,
+                        isEstimated = false,
+                        message = msg,
                     )
                 }
             } else {
@@ -464,34 +473,471 @@ object AndroidDownloadEngine {
                 val dl = resultObj.optLong("downloaded_bytes", record.downloadedBytes)
                 val tot = if (resultObj.isNull("total_bytes")) record.totalBytes else resultObj.optLong("total_bytes")
                 val est = resultObj.optBoolean("is_total_estimated", false)
-                synchronized(stateLock) {
-                    record.isRunning = false
-                    record.lastPhase = "Failed"
-                }
-                persistSingleCheckpoint(appCtx, record, "failed")
-                emitDownloadEvent(
-                    JSONObject().apply {
-                        put("job_id", record.jobId)
-                        put("phase", "Failed")
-                        put("downloaded_bytes", dl)
-                        put("total_bytes", tot ?: JSONObject.NULL)
-                        put("is_total_estimated", est)
-                        put("speed_bytes_per_sec", JSONObject.NULL)
-                        put("eta_seconds", JSONObject.NULL)
-                        put("output_path", JSONObject.NULL)
-                        put("message", errMsg)
-                    }.toString(),
-                )
-                TransferNotificationManager.clearProgressNotification(appCtx)
-                TransferNotificationManager.showTerminalNotification(
-                    context = appCtx,
-                    title = "Download failed",
-                    contentText = errMsg,
-                    isError = true,
+                emitSingleFailed(
+                    appCtx = appCtx,
+                    record = record,
+                    downloadedBytes = dl,
+                    totalBytes = tot,
+                    isEstimated = est,
+                    message = errMsg,
                 )
             }
             notifyIdleIfNoWork(appCtx)
         }
+    }
+
+    fun probeVideoForSubtitles(context: Context, jobId: String, videoPath: String): String {
+        val record = requireActiveSingleJob(jobId)
+        if (record.cancelRequested) {
+            throw BurnCanceledException()
+        }
+        return AndroidSubtitleBurner.probeVideo(videoPath).toJson().toString()
+    }
+
+    fun extractAudioForSubtitles(
+        context: Context,
+        jobId: String,
+        videoPath: String,
+        bitrateKbps: Int,
+    ): String {
+        val appCtx = context.applicationContext
+        val record = requireActiveSingleJob(jobId)
+        if (record.cancelRequested) {
+            throw BurnCanceledException()
+        }
+        val ffmpegExe = resolveFfmpegExecutable(appCtx)
+        val outAudio = File(record.stagingDir, "subtitle_audio.m4a")
+        if (outAudio.exists()) outAudio.delete()
+
+        val safeBitrate = bitrateKbps.coerceIn(24, 192)
+        val process = ProcessBuilder(
+            listOf(
+                ffmpegExe,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                videoPath,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "${safeBitrate}k",
+                "-movflags",
+                "+faststart",
+                outAudio.absolutePath,
+            ),
+        ).redirectErrorStream(true).start()
+
+        synchronized(stateLock) {
+            record.activeSubprocess = process
+        }
+        try {
+            val outputBuf = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (outputBuf.length < 2048) outputBuf.append(line).append('\n')
+                        }
+                    }
+                }
+            }.apply { start() }
+
+            while (!process.waitFor(100, TimeUnit.MILLISECONDS)) {
+                if (record.cancelRequested) {
+                    process.destroyForcibly()
+                    throw BurnCanceledException()
+                }
+            }
+            runCatching { reader.join(500) }
+            if (record.cancelRequested) {
+                throw BurnCanceledException()
+            }
+            if (process.exitValue() != 0 || !outAudio.isFile || outAudio.length() == 0L) {
+                val detail = outputBuf.toString().trim()
+                throw IllegalStateException(
+                    "FFmpeg audio extraction failed" + if (detail.isEmpty()) "." else ": $detail",
+                )
+            }
+            return outAudio.absolutePath
+        } finally {
+            synchronized(stateLock) {
+                if (record.activeSubprocess === process) {
+                    record.activeSubprocess = null
+                }
+            }
+            runCatching {
+                if (process.isAlive) process.destroyForcibly()
+            }
+        }
+    }
+
+    fun updateSubtitleProgress(
+        context: Context,
+        jobId: String,
+        phase: String,
+        stageProgress: Double?,
+        message: String,
+    ) {
+        val appCtx = context.applicationContext
+        val record = synchronized(stateLock) {
+            val current = activeSingleJob
+            if (current != null && current.jobId == jobId && current.isRunning && !current.cancelRequested) {
+                current.lastPhase = phase
+                current
+            } else {
+                null
+            }
+        } ?: return
+
+        maybeUpdateSingleNotification(
+            appCtx = appCtx,
+            title = record.title,
+            phase = phase,
+            downloaded = record.downloadedBytes,
+            total = record.totalBytes,
+            speedBps = null,
+            message = message,
+            stageProgress = stageProgress,
+        )
+    }
+
+    fun burnSubtitlesAndExport(
+        context: Context,
+        jobId: String,
+        inputVideoPath: String,
+        assPath: String,
+        statusMessage: String,
+    ): String {
+        val appCtx = context.applicationContext
+        val record = requireActiveSingleJob(jobId)
+        val cancelFlag = AtomicBoolean(record.cancelRequested)
+        synchronized(stateLock) {
+            record.isBurningSubtitles = true
+            record.burnCancelFlag = cancelFlag
+            record.lastPhase = "BurningSubtitles"
+        }
+
+        val ffmpegExe = resolveFfmpegExecutable(appCtx)
+        val stagingDirFile = File(record.stagingDir)
+        val tempBurnedOut = File(stagingDirFile, "burned_subtitled.mp4")
+
+        try {
+            if (record.cancelRequested) {
+                cancelFlag.set(true)
+                throw BurnCanceledException()
+            }
+
+            val finalBurnedPath = AndroidSubtitleBurner.burnSubtitles(
+                inputVideoPath = inputVideoPath,
+                assPath = assPath,
+                outputVideoPath = tempBurnedOut.absolutePath,
+                ffmpegExe = ffmpegExe,
+                stagingDir = stagingDirFile,
+                cancelFlag = cancelFlag,
+                onSubprocessAttach = { proc ->
+                    synchronized(stateLock) {
+                        record.activeSubprocess = proc
+                    }
+                },
+                onProgress = { fraction, msg ->
+                    if (!cancelFlag.get()) {
+                        maybeUpdateSingleNotification(
+                            appCtx = appCtx,
+                            title = record.title,
+                            phase = "BurningSubtitles",
+                            downloaded = record.downloadedBytes,
+                            total = record.totalBytes,
+                            speedBps = null,
+                            message = msg,
+                            stageProgress = fraction,
+                        )
+                        emitDownloadEvent(
+                            JSONObject().apply {
+                                put("job_id", record.jobId)
+                                put("phase", "BurningSubtitles")
+                                put("downloaded_bytes", record.downloadedBytes)
+                                put("total_bytes", record.totalBytes ?: record.downloadedBytes)
+                                put("is_total_estimated", false)
+                                put("speed_bytes_per_sec", JSONObject.NULL)
+                                put("eta_seconds", JSONObject.NULL)
+                                put("stage_progress", fraction)
+                                put("output_path", inputVideoPath)
+                                put("message", msg)
+                            }.toString(),
+                        )
+                    }
+                },
+            )
+
+            val burnedFile = File(finalBurnedPath)
+            val reqObj = JSONObject(record.requestJson)
+            val title = reqObj.optString("title").takeIf { it.isNotBlank() }
+                ?: File(inputVideoPath).nameWithoutExtension
+            val safeFileName = "${AndroidMediaStoreExporter.sanitizeSegment(title, 110)}.mp4"
+
+            val exported = exportAndCompleteSingleJob(
+                appCtx = appCtx,
+                record = record,
+                fileToExport = burnedFile,
+                desiredFileName = safeFileName,
+                completionMessage = statusMessage,
+            )
+            notifyIdleIfNoWork(appCtx)
+            return JSONObject().apply {
+                put("output_path", exported.displayPath)
+                put("total_bytes", exported.verifiedBytes)
+                put("encoder", "h264_mediacodec")
+            }.toString()
+        } catch (canceled: BurnCanceledException) {
+            cleanupSubtitleTempArtifacts(stagingDirFile)
+            emitSingleCanceled(
+                appCtx = appCtx,
+                record = record,
+                downloadedBytes = record.downloadedBytes,
+                totalBytes = record.totalBytes,
+                isEstimated = false,
+                message = "Subtitle generation canceled. Downloaded video was preserved.",
+            )
+            notifyIdleIfNoWork(appCtx)
+            throw canceled
+        } catch (err: Throwable) {
+            cleanupSubtitleTempArtifacts(stagingDirFile)
+            val errMsg = err.message?.takeIf { it.isNotBlank() } ?: err.toString()
+            emitSingleFailed(
+                appCtx = appCtx,
+                record = record,
+                downloadedBytes = record.downloadedBytes,
+                totalBytes = record.totalBytes,
+                isEstimated = false,
+                message = errMsg,
+            )
+            notifyIdleIfNoWork(appCtx)
+            throw err
+        } finally {
+            synchronized(stateLock) {
+                record.isBurningSubtitles = false
+                record.burnCancelFlag = null
+                record.activeSubprocess = null
+            }
+        }
+    }
+
+    fun finalizeWithoutSubtitles(
+        context: Context,
+        jobId: String,
+        statusMessage: String,
+    ): String {
+        val appCtx = context.applicationContext
+        val record = requireActiveSingleJob(jobId)
+        val stagedPath = record.stagedVideoPath
+            ?: throw IllegalStateException("Staged video path missing for job '$jobId'.")
+        val stagedFile = File(stagedPath)
+        val reqObj = JSONObject(record.requestJson)
+        val title = reqObj.optString("title").takeIf { it.isNotBlank() }
+            ?: stagedFile.nameWithoutExtension
+        val ext = stagedFile.extension.ifBlank { "mp4" }
+        val safeFileName = "${AndroidMediaStoreExporter.sanitizeSegment(title, 110)}.$ext"
+        return try {
+            val exported = exportAndCompleteSingleJob(
+                appCtx = appCtx,
+                record = record,
+                fileToExport = stagedFile,
+                desiredFileName = safeFileName,
+                completionMessage = statusMessage,
+            )
+            notifyIdleIfNoWork(appCtx)
+            JSONObject().apply {
+                put("output_path", exported.displayPath)
+                put("total_bytes", exported.verifiedBytes)
+            }.toString()
+        } catch (err: Throwable) {
+            val errMsg = "MediaStore export failed: ${err.message ?: err}"
+            emitSingleFailed(
+                appCtx = appCtx,
+                record = record,
+                downloadedBytes = record.downloadedBytes,
+                totalBytes = record.totalBytes,
+                isEstimated = false,
+                message = errMsg,
+            )
+            notifyIdleIfNoWork(appCtx)
+            throw err
+        }
+    }
+
+    fun failSubtitleJob(context: Context, jobId: String, message: String) {
+        val appCtx = context.applicationContext
+        val record = synchronized(stateLock) {
+            activeSingleJob?.takeIf { it.jobId == jobId }
+        } ?: return
+        if (!record.isRunning) return
+        cleanupSubtitleTempArtifacts(File(record.stagingDir))
+        emitSingleFailed(
+            appCtx = appCtx,
+            record = record,
+            downloadedBytes = record.downloadedBytes,
+            totalBytes = record.totalBytes,
+            isEstimated = false,
+            message = message.ifBlank { "Subtitle processing failed." },
+        )
+        notifyIdleIfNoWork(appCtx)
+    }
+
+    private fun requireActiveSingleJob(jobId: String): SingleJobRecord {
+        return synchronized(stateLock) {
+            val current = activeSingleJob
+            if (current == null || current.jobId != jobId) {
+                throw IllegalStateException("Download job '$jobId' not found.")
+            }
+            current
+        }
+    }
+
+    private fun resolveFfmpegExecutable(appCtx: Context): String {
+        val nativeFfmpeg = File(nativeLibDir(appCtx), "libffmpeg.so")
+        if (nativeFfmpeg.isFile) {
+            return nativeFfmpeg.absolutePath
+        }
+        val binFfmpeg = File(binDir(appCtx), "ffmpeg")
+        if (binFfmpeg.exists()) {
+            return binFfmpeg.absolutePath
+        }
+        throw IllegalStateException("FFmpeg executable missing from native library directory.")
+    }
+
+    private fun cleanupSubtitleTempArtifacts(stagingDir: File) {
+        if (!stagingDir.isDirectory) return
+        for (name in listOf("subtitle_audio.m4a", "subtitles.ass", "burned_subtitled.mp4")) {
+            runCatching { File(stagingDir, name).delete() }
+        }
+        stagingDir.listFiles()?.forEach { f ->
+            val lower = f.name.lowercase()
+            if (lower.startsWith("burn_audio_") || lower.startsWith("burned_raw_")) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun exportAndCompleteSingleJob(
+        appCtx: Context,
+        record: SingleJobRecord,
+        fileToExport: File,
+        desiredFileName: String,
+        completionMessage: String?,
+    ): ExportedMediaResult {
+        val exported = AndroidMediaStoreExporter.exportFile(
+            context = appCtx,
+            stagedFile = fileToExport,
+            desiredFileName = desiredFileName,
+            playlistSubfolder = null,
+        )
+        runCatching { File(record.stagingDir).deleteRecursively() }
+        synchronized(stateLock) {
+            record.isRunning = false
+            record.downloadedBytes = exported.verifiedBytes
+            record.totalBytes = exported.verifiedBytes
+            record.lastPhase = "Completed"
+        }
+        clearSingleCheckpoint(appCtx)
+        val folderLabel = if (AndroidMediaStoreExporter.isAudioFileName(desiredFileName)) {
+            "HyperDownload/Audio"
+        } else {
+            "HyperDownload/Videos"
+        }
+        val msg = completionMessage?.takeIf { it.isNotBlank() } ?: "Saved to $folderLabel."
+        emitDownloadEvent(
+            JSONObject().apply {
+                put("job_id", record.jobId)
+                put("phase", "Completed")
+                put("downloaded_bytes", exported.verifiedBytes)
+                put("total_bytes", exported.verifiedBytes)
+                put("is_total_estimated", false)
+                put("speed_bytes_per_sec", JSONObject.NULL)
+                put("eta_seconds", 0)
+                put("stage_progress", 1.0)
+                put("output_path", exported.displayPath)
+                put("message", msg)
+            }.toString(),
+        )
+        TransferNotificationManager.clearProgressNotification(appCtx)
+        TransferNotificationManager.showTerminalNotification(
+            context = appCtx,
+            title = "Download completed",
+            contentText = desiredFileName,
+            isError = false,
+        )
+        return exported
+    }
+
+    private fun emitSingleCanceled(
+        appCtx: Context,
+        record: SingleJobRecord,
+        downloadedBytes: Long,
+        totalBytes: Long?,
+        isEstimated: Boolean,
+        message: String,
+    ) {
+        synchronized(stateLock) {
+            record.isRunning = false
+            record.lastPhase = "Canceled"
+        }
+        persistSingleCheckpoint(appCtx, record, "canceled")
+        emitDownloadEvent(
+            JSONObject().apply {
+                put("job_id", record.jobId)
+                put("phase", "Canceled")
+                put("downloaded_bytes", downloadedBytes)
+                put("total_bytes", totalBytes ?: JSONObject.NULL)
+                put("is_total_estimated", isEstimated)
+                put("speed_bytes_per_sec", JSONObject.NULL)
+                put("eta_seconds", JSONObject.NULL)
+                put("output_path", JSONObject.NULL)
+                put("message", message)
+            }.toString(),
+        )
+        TransferNotificationManager.clearProgressNotification(appCtx)
+    }
+
+    private fun emitSingleFailed(
+        appCtx: Context,
+        record: SingleJobRecord,
+        downloadedBytes: Long,
+        totalBytes: Long?,
+        isEstimated: Boolean,
+        message: String,
+    ) {
+        synchronized(stateLock) {
+            record.isRunning = false
+            record.lastPhase = "Failed"
+        }
+        persistSingleCheckpoint(appCtx, record, "failed")
+        emitDownloadEvent(
+            JSONObject().apply {
+                put("job_id", record.jobId)
+                put("phase", "Failed")
+                put("downloaded_bytes", downloadedBytes)
+                put("total_bytes", totalBytes ?: JSONObject.NULL)
+                put("is_total_estimated", isEstimated)
+                put("speed_bytes_per_sec", JSONObject.NULL)
+                put("eta_seconds", JSONObject.NULL)
+                put("output_path", JSONObject.NULL)
+                put("message", message)
+            }.toString(),
+        )
+        TransferNotificationManager.clearProgressNotification(appCtx)
+        TransferNotificationManager.showTerminalNotification(
+            context = appCtx,
+            title = "Download failed",
+            contentText = message,
+            isError = true,
+        )
     }
 
     fun loadSavedPlaylistSession(context: Context, playlistId: String): String? {
@@ -1359,11 +1805,17 @@ object AndroidDownloadEngine {
         if (singleFile.isFile) {
             val cp = runCatching { JSONObject(singleFile.readText()) }.getOrNull()
             if (cp != null && cp.optString("status") == "running") {
+                val reqJson = cp.getString("request_json")
+                val deferExport = runCatching {
+                    JSONObject(reqJson).optJSONObject("subtitle_options")
+                        ?.optBoolean("enabled", false) == true
+                }.getOrDefault(false)
                 val record = SingleJobRecord(
                     jobId = cp.getString("job_id"),
-                    requestJson = cp.getString("request_json"),
+                    requestJson = reqJson,
                     title = cp.optString("title", "Resuming Download"),
                     stagingDir = cp.getString("staging_dir"),
+                    deferExportForSubtitles = deferExport,
                     isRunning = true,
                     downloadedBytes = cp.optLong("downloaded_bytes", 0L),
                     totalBytes = if (cp.isNull("total_bytes")) null else cp.optLong("total_bytes"),
@@ -1517,17 +1969,28 @@ object AndroidDownloadEngine {
         total: Long?,
         speedBps: Double?,
         message: String? = null,
+        stageProgress: Double? = null,
     ) {
         val now = System.currentTimeMillis()
-        val stageChanged =
-            phase != lastSingleNotificationPhase || message != lastSingleNotificationMessage
-        if (phase == "Downloading" && downloaded > 0L && !stageChanged && now - lastNotificationMs < 500L) {
+        val isStagePercent = phase == "Transcribing" || phase == "Translating" || phase == "BurningSubtitles"
+        val phaseChanged = phase != lastSingleNotificationPhase
+        val stageChanged = if (isStagePercent) {
+            phaseChanged
+        } else {
+            phaseChanged || message != lastSingleNotificationMessage
+        }
+        if (((phase == "Downloading" && downloaded > 0L) || isStagePercent) &&
+            !stageChanged &&
+            now - lastNotificationMs < 500L
+        ) {
             return
         }
         lastNotificationMs = now
         lastSingleNotificationPhase = phase
         lastSingleNotificationMessage = message
-        val percent = if (phase == "Merging" || (phase == "Downloading" && downloaded <= 0L)) {
+        val percent = if (isStagePercent) {
+            stageProgress?.let { (it * 100.0).roundToInt().coerceIn(0, 100) }
+        } else if (phase == "Merging" || (phase == "Downloading" && downloaded <= 0L)) {
             null
         } else if (total != null && total > 0L) {
             ((downloaded.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
@@ -1537,6 +2000,9 @@ object AndroidDownloadEngine {
         val subtitle = when (phase) {
             "Analyzing" -> message ?: "Preparing download..."
             "Merging" -> message ?: "Merging video & audio with FFmpeg..."
+            "Transcribing" -> message ?: "Transcribing audio..."
+            "Translating" -> message ?: "Translating subtitles..."
+            "BurningSubtitles" -> message ?: "Burning subtitles into video..."
             "Downloading" -> if (downloaded <= 0L) {
                 message ?: "Connecting..."
             } else {

@@ -1,6 +1,7 @@
 import 'package:hyper_download_client/data/datasources/local/json_playlist_session_local_datasource.dart';
 import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/playlist_entities.dart';
+import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 
 /// Canonical JSON <-> Domain entity wire codec for Android `MethodChannel` and
 /// `EventChannel` messages (only active transfer commands, snapshots, and events).
@@ -72,6 +73,22 @@ abstract final class AndroidWireCodec {
         'merge_container': request.selection.mergeContainer,
       },
       'output_directory': request.outputDirectory,
+      if (request.subtitleOptions.enabled)
+        'subtitle_options': {
+          'enabled': true,
+          'mode': request.subtitleOptions.mode == SubtitleMode.translated
+              ? 'translated'
+              : 'original_voice',
+          'translation_style':
+              request.subtitleOptions.translationStyle ==
+                  SubtitleTranslationStyle.standardArabic
+              ? 'standard_arabic'
+              : 'original_voice',
+          'keep_tech_terms_in_english':
+              request.subtitleOptions.keepTechTermsInEnglish,
+          'source_language_hint': request.subtitleOptions.sourceLanguageHint,
+          'target_language': request.subtitleOptions.targetLanguage,
+        },
     };
   }
 
@@ -130,6 +147,7 @@ abstract final class AndroidWireCodec {
       isTotalEstimated: json['is_total_estimated'] == true,
       speedBytesPerSec: (json['speed_bytes_per_sec'] as num?)?.toDouble(),
       etaSeconds: _asNullableInt(json['eta_seconds']),
+      stageProgress: (json['stage_progress'] as num?)?.toDouble(),
       outputPath: _asNullableStr(json['output_path']),
       message: _asNullableStr(json['message']),
     );

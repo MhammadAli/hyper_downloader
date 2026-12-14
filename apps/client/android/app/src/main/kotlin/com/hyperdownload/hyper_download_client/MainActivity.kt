@@ -19,6 +19,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -159,6 +160,89 @@ class MainActivity : FlutterActivity() {
                 ensureTransferPermissions(promptAllFilesIfMissing = true)
                 dispatchAsync(result, "RESUME_DOWNLOAD_FAILED") {
                     AndroidDownloadEngine.resumeDownload(applicationContext, jobId)
+                }
+            }
+
+            "getAppConfigDirectory" -> {
+                val configDir = File(applicationContext.filesDir, "config").apply { mkdirs() }
+                result.success(configDir.absolutePath)
+            }
+
+            "probeVideoForSubtitles" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val videoPath = requireArg(call, result, "videoPath") ?: return
+                dispatchAsync(result, "SUBTITLE_PROBE_FAILED") {
+                    AndroidDownloadEngine.probeVideoForSubtitles(
+                        applicationContext,
+                        jobId,
+                        videoPath,
+                    )
+                }
+            }
+
+            "extractAudioForSubtitles" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val videoPath = requireArg(call, result, "videoPath") ?: return
+                val bitrateKbps = call.argument<Int>("bitrateKbps") ?: 64
+                dispatchAsync(result, "SUBTITLE_AUDIO_EXTRACT_FAILED") {
+                    AndroidDownloadEngine.extractAudioForSubtitles(
+                        applicationContext,
+                        jobId,
+                        videoPath,
+                        bitrateKbps,
+                    )
+                }
+            }
+
+            "updateSubtitleProgress" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val phase = requireArg(call, result, "phase") ?: return
+                val message = call.argument<String>("message") ?: ""
+                val stageProgress = call.argument<Double>("stageProgress")
+                AndroidDownloadEngine.updateSubtitleProgress(
+                    applicationContext,
+                    jobId,
+                    phase,
+                    stageProgress,
+                    message,
+                )
+                result.success(null)
+            }
+
+            "burnSubtitlesAndExport" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val inputVideoPath = requireArg(call, result, "inputVideoPath") ?: return
+                val assPath = requireArg(call, result, "assPath") ?: return
+                val statusMessage = call.argument<String>("statusMessage") ?: ""
+                dispatchAsync(result, "SUBTITLE_BURN_FAILED") {
+                    AndroidDownloadEngine.burnSubtitlesAndExport(
+                        applicationContext,
+                        jobId,
+                        inputVideoPath,
+                        assPath,
+                        statusMessage,
+                    )
+                }
+            }
+
+            "finalizeWithoutSubtitles" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val statusMessage = call.argument<String>("statusMessage") ?: ""
+                dispatchAsync(result, "SUBTITLE_FINALIZE_FAILED") {
+                    AndroidDownloadEngine.finalizeWithoutSubtitles(
+                        applicationContext,
+                        jobId,
+                        statusMessage,
+                    )
+                }
+            }
+
+            "failSubtitleJob" -> {
+                val jobId = requireArg(call, result, "jobId") ?: return
+                val message = call.argument<String>("message") ?: "Subtitle processing failed."
+                dispatchAsync(result, "SUBTITLE_FAIL_REPORT_FAILED") {
+                    AndroidDownloadEngine.failSubtitleJob(applicationContext, jobId, message)
+                    null
                 }
             }
 

@@ -23,12 +23,14 @@ class CloudSubtitleApiDataSource {
   final HttpClient Function()? httpClientFactory;
   final Future<void> Function(Duration duration, Future<void> cancelSignal)?
   delayHandler;
+  final bool supportsLocalOffline;
 
   const CloudSubtitleApiDataSource({
     this.groqBaseUrl = defaultGroqBaseUrl,
     this.geminiBaseUrl = defaultGeminiBaseUrl,
     this.httpClientFactory,
     this.delayHandler,
+    this.supportsLocalOffline = true,
   });
 
   Future<SubtitleTrack> transcribeAudio({
@@ -39,24 +41,32 @@ class CloudSubtitleApiDataSource {
     required bool Function() isCancelRequested,
     required Future<void> cancelSignal,
   }) async {
-    final useDirectGroq = settings.hasCustomGroqKey;
+    final groqApiKey = settings.effectiveGroqApiKey;
+    final useDirectGroq = groqApiKey.isNotEmpty;
+    final isCustomKey = settings.hasCustomGroqKey;
     final endpoint = useDirectGroq
         ? _joinUrl(groqBaseUrl, '/audio/transcriptions')
         : settings.hasProxyUrl
         ? _joinUrl(settings.freeProxyBaseUrl, '/v1/transcribe')
-        : throw const ToolUnavailableException(
+        : ToolUnavailableException(
             tool: 'Cloud Transcription API',
-            searched:
-                'Configure a Free Proxy URL or a Custom Groq API Key in Subtitle Settings.',
+            searched: supportsLocalOffline
+                ? 'Configure a Free Proxy URL or a Custom Groq API Key in Subtitle Settings.'
+                : 'Turn on Use My Own Keys in Subtitle Settings and add your free Groq API key.',
           );
+    if (endpoint is ToolUnavailableException) {
+      throw endpoint;
+    }
+    final resolvedEndpoint = endpoint as String;
 
     if (!useDirectGroq &&
         durationSeconds > SubtitleSettings.defaultFreeProxyMaxDurationSeconds) {
       final mins = (SubtitleSettings.defaultFreeProxyMaxDurationSeconds / 60)
           .round();
+      final suffix = supportsLocalOffline ? ', or switch to Local Offline mode.' : '.';
       throw ProcessExecutionException(
         'Free Cloud mode supports videos up to $mins minutes. '
-        'Add your own free Groq API key in Settings to remove this limit, or switch to Local Offline mode.',
+        'Add your own free Groq API key in Settings to remove this limit$suffix',
       );
     }
 
@@ -89,14 +99,13 @@ class CloudSubtitleApiDataSource {
 
     final headers = <String, String>{
       'Content-Type': 'multipart/form-data; boundary=$boundary',
-      if (useDirectGroq)
-        'Authorization': 'Bearer ${settings.customGroqApiKey.trim()}',
+      if (useDirectGroq) 'Authorization': 'Bearer $groqApiKey',
       if (!useDirectGroq && durationSeconds > 0)
         'X-Video-Duration-Seconds': durationSeconds.ceil().toString(),
     };
 
     final response = await _sendPost(
-      uri: Uri.parse(endpoint),
+      uri: Uri.parse(resolvedEndpoint),
       headers: headers,
       bodyBytes: bodyBytes,
       timeout: const Duration(minutes: 3),
@@ -107,7 +116,7 @@ class CloudSubtitleApiDataSource {
     _throwIfHttpError(
       response,
       serviceName: useDirectGroq ? 'Groq Whisper' : 'Free Subtitle Proxy',
-      isCustomKey: useDirectGroq,
+      isCustomKey: isCustomKey,
     );
 
     return WhisperJsonParser.parseGroqVerboseJson(response.body);
@@ -276,6 +285,7 @@ class CloudSubtitleApiDataSource {
         payloadCues: payloadCues,
         sourceLanguage: sourceLanguage,
         apiKey: settings.customGeminiApiKey.trim(),
+        isCustomKey: true,
         style: style,
         keepTechTermsInEnglish: keepTechTermsInEnglish,
         isCancelRequested: isCancelRequested,
@@ -289,6 +299,35 @@ class CloudSubtitleApiDataSource {
         payloadCues: payloadCues,
         sourceLanguage: sourceLanguage,
         apiKey: settings.customGroqApiKey.trim(),
+        isCustomKey: true,
+        style: style,
+        keepTechTermsInEnglish: keepTechTermsInEnglish,
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
+      );
+    }
+
+    if (settings.hasDefaultGeminiKey) {
+      return _translateViaGemini(
+        payloadCues: payloadCues,
+        sourceLanguage: sourceLanguage,
+        apiKey: settings.defaultGeminiApiKey.trim(),
+        isCustomKey: false,
+        style: style,
+        keepTechTermsInEnglish: keepTechTermsInEnglish,
+        isCancelRequested: isCancelRequested,
+        cancelSignal: cancelSignal,
+        onRateLimitWait: onRateLimitWait,
+      );
+    }
+
+    if (settings.hasDefaultGroqKey) {
+      return _translateViaGroqChat(
+        payloadCues: payloadCues,
+        sourceLanguage: sourceLanguage,
+        apiKey: settings.defaultGroqApiKey.trim(),
+        isCustomKey: false,
         style: style,
         keepTechTermsInEnglish: keepTechTermsInEnglish,
         isCancelRequested: isCancelRequested,
@@ -313,6 +352,7 @@ class CloudSubtitleApiDataSource {
     required List<Map<String, Object>> payloadCues,
     required String? sourceLanguage,
     required String apiKey,
+    bool isCustomKey = true,
     required SubtitleTranslationStyle style,
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
@@ -382,7 +422,7 @@ class CloudSubtitleApiDataSource {
     _throwIfHttpError(
       response,
       serviceName: 'Gemini Translation',
-      isCustomKey: true,
+      isCustomKey: isCustomKey,
     );
 
     final decoded = _decodeJsonMap(response.body, 'Gemini');
@@ -422,6 +462,7 @@ class CloudSubtitleApiDataSource {
     required List<Map<String, Object>> payloadCues,
     required String? sourceLanguage,
     required String apiKey,
+    bool isCustomKey = true,
     required SubtitleTranslationStyle style,
     required bool keepTechTermsInEnglish,
     required bool Function() isCancelRequested,
@@ -469,7 +510,7 @@ class CloudSubtitleApiDataSource {
     _throwIfHttpError(
       response,
       serviceName: 'Groq Translation',
-      isCustomKey: true,
+      isCustomKey: isCustomKey,
     );
 
     final decoded = _decodeJsonMap(response.body, 'Groq Chat');

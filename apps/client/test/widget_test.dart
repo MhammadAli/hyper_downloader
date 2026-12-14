@@ -769,43 +769,158 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Android hides hardcoded subtitle toggle', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1100, 960));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets(
+    'Android shows optional subtitle toggle, translates, and tracks burn phases',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final inspectRepo = _TestInspectionRepo();
-    final sessionRepo = _TestSessionRepo();
-    final singleRepo = _TestSingleDownloadRepo();
-    final playlistRepo = _TestPlaylistDownloadRepo();
-    final launcher = _TestFileLauncher();
-    addTearDown(() async {
-      await singleRepo.controller.close();
-      await playlistRepo.progressController.close();
-      await playlistRepo.sizeController.close();
-    });
+      final inspectRepo = _TestInspectionRepo();
+      final sessionRepo = _TestSessionRepo();
+      final singleRepo = _TestSingleDownloadRepo();
+      final playlistRepo = _TestPlaylistDownloadRepo();
+      final launcher = _TestFileLauncher();
+      final settingsRepo = _TestSubtitleSettingsRepo();
+      addTearDown(() async {
+        await singleRepo.controller.close();
+        await playlistRepo.progressController.close();
+        await playlistRepo.sizeController.close();
+      });
 
-    inspectRepo.onInspectUrl = (_) async => UrlInspectionResult(
-      kind: InspectionTargetKind.singleVideo,
-      video: _videoInspection(),
-    );
+      inspectRepo.onInspectUrl = (_) async => UrlInspectionResult(
+        kind: InspectionTargetKind.singleVideo,
+        video: _videoInspection(),
+      );
 
-    await _pumpApp(
-      tester,
-      isAndroidOverride: true,
-      inspectRepo: inspectRepo,
-      sessionRepo: sessionRepo,
-      singleRepo: singleRepo,
-      playlistRepo: playlistRepo,
-      launcher: launcher,
-    );
-    await tester.enterText(
-      find.byKey(const Key('url_input_field')),
-      'https://www.youtube.com/watch?v=vid1',
-    );
-    await tester.tap(find.byKey(const Key('analyze_url_button')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('burn_subtitles_toggle')), findsNothing);
-  });
+      await _pumpApp(
+        tester,
+        isAndroidOverride: true,
+        inspectRepo: inspectRepo,
+        sessionRepo: sessionRepo,
+        singleRepo: singleRepo,
+        playlistRepo: playlistRepo,
+        launcher: launcher,
+        subtitleSettingsRepositoryOverride: settingsRepo,
+      );
+      await tester.enterText(
+        find.byKey(const Key('url_input_field')),
+        'https://www.youtube.com/watch?v=vid1',
+      );
+      await tester.tap(find.byKey(const Key('analyze_url_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('burn_subtitles_toggle')), findsOneWidget);
+      expect(
+        find.byKey(const Key('translate_subtitles_toggle')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('translate_subtitles_toggle')));
+      await tester.pumpAndSettle();
+
+      final startBtn = find.byKey(const Key('start_download_button'));
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pump();
+      expect(singleRepo.lastRequest?.subtitleOptions.enabled, isTrue);
+      expect(
+        singleRepo.lastRequest?.subtitleOptions.mode,
+        SubtitleMode.translated,
+      );
+      expect(
+        singleRepo.lastRequest?.subtitleOptions.translationStyle,
+        SubtitleTranslationStyle.standardArabic,
+      );
+
+      singleRepo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'dl-1',
+          phase: DownloadPhase.transcribing,
+          downloadedBytes: 1000,
+          totalBytes: 1000,
+          isTotalEstimated: false,
+          stageProgress: 0.35,
+          message: 'Transcribing audio in cloud (Whisper large-v3)...',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Transcribing'), findsOneWidget);
+
+      singleRepo.controller.add(
+        const DownloadProgressEvent(
+          jobId: 'dl-1',
+          phase: DownloadPhase.burningSubtitles,
+          downloadedBytes: 1000,
+          totalBytes: 1000,
+          isTotalEstimated: false,
+          stageProgress: 0.85,
+          message: 'Burning subtitles into video (85%)...',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Burning Subtitles'), findsOneWidget);
+      expect(find.text('85%'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'SubtitleSettingsDialog on Android hides Offline mode selector and persists custom keys',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final inspectRepo = _TestInspectionRepo();
+      final sessionRepo = _TestSessionRepo();
+      final singleRepo = _TestSingleDownloadRepo();
+      final playlistRepo = _TestPlaylistDownloadRepo();
+      final launcher = _TestFileLauncher();
+      final settingsRepo = _TestSubtitleSettingsRepo()
+        ..current = const SubtitleSettings(
+          freeProxyBaseUrl: 'https://proxy.example.workers.dev',
+        );
+      addTearDown(() async {
+        await singleRepo.controller.close();
+        await playlistRepo.progressController.close();
+        await playlistRepo.sizeController.close();
+      });
+
+      await _pumpApp(
+        tester,
+        isAndroidOverride: true,
+        inspectRepo: inspectRepo,
+        sessionRepo: sessionRepo,
+        singleRepo: singleRepo,
+        playlistRepo: playlistRepo,
+        launcher: launcher,
+        subtitleSettingsRepositoryOverride: settingsRepo,
+      );
+
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('subtitle_settings_dialog')), findsOneWidget);
+      expect(find.byKey(const Key('engine_preference_selector')), findsNothing);
+      expect(find.byKey(const Key('proxy_url_field')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('custom_api_keys_switch')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('groq_api_key_field')),
+        'gsk_mobile_key',
+      );
+      await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
+      await tester.pumpAndSettle();
+
+      expect(settingsRepo.current.useCustomApiKeys, isTrue);
+      expect(settingsRepo.current.customGroqApiKey, 'gsk_mobile_key');
+      expect(
+        settingsRepo.current.freeProxyBaseUrl,
+        'https://proxy.example.workers.dev',
+      );
+    },
+  );
 
   testWidgets('SubtitleSettingsDialog saves custom Groq and Gemini keys', (
     tester,
@@ -914,4 +1029,80 @@ void main() {
     expect(groqField.controller?.text, 'gsk_persisted');
     expect(geminiField.controller?.text, 'AIza_persisted');
   });
+
+  testWidgets(
+    'SubtitleSettingsDialog hides built-in default keys and preserves them when user replaces or resets',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final inspectRepo = _TestInspectionRepo();
+      final sessionRepo = _TestSessionRepo();
+      final singleRepo = _TestSingleDownloadRepo();
+      final playlistRepo = _TestPlaylistDownloadRepo();
+      final launcher = _TestFileLauncher();
+      final settingsRepo = _TestSubtitleSettingsRepo()
+        ..current = const SubtitleSettings(
+          enginePreference: SubtitleEnginePreference.cloud,
+          defaultGroqApiKey: 'gsk_secret_builtin',
+          defaultGeminiApiKey: 'AQ.secret_builtin',
+        );
+      addTearDown(() async {
+        await singleRepo.controller.close();
+        await playlistRepo.progressController.close();
+        await playlistRepo.sizeController.close();
+      });
+
+      await _pumpApp(
+        tester,
+        isAndroidOverride: true,
+        inspectRepo: inspectRepo,
+        sessionRepo: sessionRepo,
+        singleRepo: singleRepo,
+        playlistRepo: playlistRepo,
+        launcher: launcher,
+        subtitleSettingsRepositoryOverride: settingsRepo,
+      );
+
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+
+      // Built-in default keys must never be exposed in UI text fields or text.
+      expect(find.textContaining('gsk_secret_builtin'), findsNothing);
+      expect(find.textContaining('AQ.secret_builtin'), findsNothing);
+      expect(
+        find.text('Optional: replace the built-in keys with your own.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('custom_api_keys_switch')));
+      await tester.pumpAndSettle();
+
+      final groqField = tester.widget<TextField>(
+        find.byKey(const Key('groq_api_key_field')),
+      );
+      final geminiField = tester.widget<TextField>(
+        find.byKey(const Key('gemini_api_key_field')),
+      );
+      expect(groqField.controller?.text, isEmpty);
+      expect(geminiField.controller?.text, isEmpty);
+
+      await tester.enterText(
+        find.byKey(const Key('groq_api_key_field')),
+        'gsk_user_custom',
+      );
+      await tester.enterText(
+        find.byKey(const Key('gemini_api_key_field')),
+        'AQ.user_custom',
+      );
+      await tester.tap(find.byKey(const Key('save_subtitle_settings_button')));
+      await tester.pumpAndSettle();
+
+      expect(settingsRepo.current.useCustomApiKeys, isTrue);
+      expect(settingsRepo.current.effectiveGroqApiKey, 'gsk_user_custom');
+      expect(settingsRepo.current.effectiveGeminiApiKey, 'AQ.user_custom');
+      expect(settingsRepo.current.defaultGroqApiKey, 'gsk_secret_builtin');
+      expect(settingsRepo.current.defaultGeminiApiKey, 'AQ.secret_builtin');
+    },
+  );
 }

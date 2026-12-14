@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hyper_download_client/core/platform/platform_intent_service.dart';
 import 'package:hyper_download_client/data/datasources/android/android_file_launcher_datasource.dart';
 import 'package:hyper_download_client/data/datasources/android/android_method_channel_datasource.dart';
+import 'package:hyper_download_client/data/datasources/android/android_subtitle_post_processor.dart';
 import 'package:hyper_download_client/data/datasources/cloud/cloud_subtitle_api_datasource.dart';
 import 'package:hyper_download_client/data/datasources/local/json_playlist_session_local_datasource.dart';
 import 'package:hyper_download_client/data/datasources/local/json_subtitle_settings_local_datasource.dart';
@@ -53,10 +56,56 @@ Future<void> initDependencies({
   PlatformIntentService? platformIntentServiceOverride,
   SubtitlePostProcessor? subtitlePostProcessorOverride,
   SubtitleSettingsRepository? subtitleSettingsRepositoryOverride,
+  Directory? subtitleSettingsDirectoryOverride,
 }) async {
   await sl.reset();
 
   final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+
+  if (isAndroid) {
+    sl.registerLazySingleton<AndroidMethodChannelDataSource>(
+      () => const AndroidMethodChannelDataSource(),
+    );
+  } else {
+    sl.registerLazySingleton<WindowsYtDlpDataSource>(
+      () => WindowsYtDlpDataSource(),
+    );
+  }
+
+  Directory? resolvedAndroidSettingsDir = subtitleSettingsDirectoryOverride;
+  if (isAndroid &&
+      resolvedAndroidSettingsDir == null &&
+      subtitleSettingsRepositoryOverride == null) {
+    try {
+      final path = await sl<AndroidMethodChannelDataSource>()
+          .getAppConfigDirectory();
+      if (path != null && path.trim().isNotEmpty) {
+        resolvedAndroidSettingsDir = Directory(path.trim());
+      }
+    } catch (_) {
+      // Allow headless/widget tests with isAndroidOverride without platform channel.
+    }
+  }
+
+  var bundledGroqKey = '';
+  var bundledGeminiKey = '';
+  var bundledProxyUrl = '';
+  if (subtitleSettingsRepositoryOverride == null) {
+    try {
+      final raw = await rootBundle.loadString(
+        'assets/config/subtitle_keys.local.json',
+      );
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        bundledGroqKey = decoded['groq_api_key']?.toString().trim() ?? '';
+        bundledGeminiKey = decoded['gemini_api_key']?.toString().trim() ?? '';
+        bundledProxyUrl =
+            decoded['free_proxy_base_url']?.toString().trim() ?? '';
+      }
+    } catch (_) {
+      // Optional gitignored local keys asset; absent in fresh clones/CI.
+    }
+  }
 
   // Domain pure services & registries
   sl.registerLazySingleton<PlatformRegistry>(() => const PlatformRegistry());
@@ -70,7 +119,12 @@ Future<void> initDependencies({
     () => const AssSubtitleRenderer(),
   );
   sl.registerLazySingleton<JsonSubtitleSettingsLocalDataSource>(
-    () => const JsonSubtitleSettingsLocalDataSource(),
+    () => JsonSubtitleSettingsLocalDataSource(
+      directoryOverride: resolvedAndroidSettingsDir,
+      defaultGroqApiKey: bundledGroqKey,
+      defaultGeminiApiKey: bundledGeminiKey,
+      defaultProxyBaseUrl: bundledProxyUrl,
+    ),
   );
   sl.registerLazySingleton<SubtitleSettingsRepository>(
     () =>
@@ -80,7 +134,7 @@ Future<void> initDependencies({
         ),
   );
   sl.registerLazySingleton<CloudSubtitleApiDataSource>(
-    () => const CloudSubtitleApiDataSource(),
+    () => CloudSubtitleApiDataSource(supportsLocalOffline: !isAndroid),
   );
   sl.registerLazySingleton<SubtitleTranslator>(
     () => CloudSubtitleTranslator(
@@ -92,7 +146,14 @@ Future<void> initDependencies({
     () =>
         subtitlePostProcessorOverride ??
         (isAndroid
-            ? const UnsupportedSubtitlePostProcessor()
+            ? AndroidSubtitlePostProcessor(
+                androidDataSource: sl<AndroidMethodChannelDataSource>(),
+                settingsRepository: sl<SubtitleSettingsRepository>(),
+                cloudApi: sl<CloudSubtitleApiDataSource>(),
+                translator: sl<SubtitleTranslator>(),
+                cueChunker: sl<SubtitleCueChunker>(),
+                assRenderer: sl<AssSubtitleRenderer>(),
+              )
             : WindowsSubtitlePostProcessor(
                 settingsRepository: sl<SubtitleSettingsRepository>(),
                 cloudApi: sl<CloudSubtitleApiDataSource>(),
@@ -117,16 +178,6 @@ Future<void> initDependencies({
   sl.registerLazySingleton<JsonPlaylistSessionLocalDataSource>(
     () => const JsonPlaylistSessionLocalDataSource(),
   );
-
-  if (isAndroid) {
-    sl.registerLazySingleton<AndroidMethodChannelDataSource>(
-      () => const AndroidMethodChannelDataSource(),
-    );
-  } else {
-    sl.registerLazySingleton<WindowsYtDlpDataSource>(
-      () => WindowsYtDlpDataSource(),
-    );
-  }
 
   // Repositories
   sl.registerLazySingleton<MediaInspectionRepository>(
@@ -169,6 +220,9 @@ Future<void> initDependencies({
     if (isAndroid) {
       return AndroidSingleDownloadRepositoryImpl(
         sl<AndroidMethodChannelDataSource>(),
+        platformRegistry: sl<PlatformRegistry>(),
+        inspectionRepository: sl<MediaInspectionRepository>(),
+        subtitlePostProcessor: sl<SubtitlePostProcessor>(),
       );
     }
     return WindowsSingleDownloadRepositoryImpl(
@@ -247,6 +301,9 @@ Future<void> initDependencies({
     ),
   );
   sl.registerFactory<SubtitleSettingsCubit>(
-    () => SubtitleSettingsCubit(sl<SubtitleSettingsRepository>()),
+    () => SubtitleSettingsCubit(
+      sl<SubtitleSettingsRepository>(),
+      supportsOfflineMode: !isAndroid,
+    ),
   );
 }

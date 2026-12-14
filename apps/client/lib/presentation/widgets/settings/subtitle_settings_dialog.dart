@@ -11,15 +11,22 @@ Future<void> showSubtitleSettingsDialog(BuildContext context) async {
     context: context,
     builder: (dialogContext) => BlocProvider.value(
       value: cubit,
-      child: _SubtitleSettingsDialog(initialSettings: cubit.state.settings),
+      child: _SubtitleSettingsDialog(
+        initialSettings: cubit.state.settings,
+        supportsOfflineMode: cubit.supportsOfflineMode,
+      ),
     ),
   );
 }
 
 class _SubtitleSettingsDialog extends StatefulWidget {
   final SubtitleSettings initialSettings;
+  final bool supportsOfflineMode;
 
-  const _SubtitleSettingsDialog({required this.initialSettings});
+  const _SubtitleSettingsDialog({
+    required this.initialSettings,
+    required this.supportsOfflineMode,
+  });
 
   @override
   State<_SubtitleSettingsDialog> createState() =>
@@ -37,7 +44,11 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
   @override
   void initState() {
     super.initState();
-    _engine = widget.initialSettings.enginePreference;
+    _engine = !widget.supportsOfflineMode &&
+            widget.initialSettings.enginePreference ==
+                SubtitleEnginePreference.localOffline
+        ? SubtitleEnginePreference.cloud
+        : widget.initialSettings.enginePreference;
     _useCustomKeys = widget.initialSettings.useCustomApiKeys;
     _groqKeyController = TextEditingController(
       text: widget.initialSettings.customGroqApiKey,
@@ -61,6 +72,8 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
       useCustomApiKeys: _useCustomKeys,
       customGroqApiKey: _groqKeyController.text.trim(),
       customGeminiApiKey: _geminiKeyController.text.trim(),
+      defaultGroqApiKey: widget.initialSettings.defaultGroqApiKey,
+      defaultGeminiApiKey: widget.initialSettings.defaultGeminiApiKey,
     );
     final ok = await context.read<SubtitleSettingsCubit>().saveSettings(updated);
     if (ok && mounted) {
@@ -82,7 +95,12 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
         children: [
           Icon(Icons.tune_rounded, size: 22),
           SizedBox(width: 10),
-          Text('Subtitle Settings'),
+          Expanded(
+            child: Text(
+              'Subtitle Settings',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
       content: ConstrainedBox(
@@ -92,45 +110,49 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Subtitle Mode',
-                style: textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
+              if (widget.supportsOfflineMode) ...[
+                Text(
+                  'Subtitle Mode',
+                  style: textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<SubtitleEnginePreference>(
-                key: const Key('engine_preference_selector'),
-                segments: const [
-                  ButtonSegment(
-                    value: SubtitleEnginePreference.auto,
-                    label: Text('Auto'),
-                  ),
-                  ButtonSegment(
-                    value: SubtitleEnginePreference.cloud,
-                    label: Text('Online'),
-                  ),
-                  ButtonSegment(
-                    value: SubtitleEnginePreference.localOffline,
-                    label: Text('Offline'),
-                  ),
-                ],
-                selected: {_engine},
-                onSelectionChanged: (sel) {
-                  if (sel.isNotEmpty) {
-                    setState(() => _engine = sel.first);
-                  }
-                },
-              ),
-              const SizedBox(height: 14),
+                const SizedBox(height: 8),
+                SegmentedButton<SubtitleEnginePreference>(
+                  key: const Key('engine_preference_selector'),
+                  segments: const [
+                    ButtonSegment(
+                      value: SubtitleEnginePreference.auto,
+                      label: Text('Auto'),
+                    ),
+                    ButtonSegment(
+                      value: SubtitleEnginePreference.cloud,
+                      label: Text('Online'),
+                    ),
+                    ButtonSegment(
+                      value: SubtitleEnginePreference.localOffline,
+                      label: Text('Offline'),
+                    ),
+                  ],
+                  selected: {_engine},
+                  onSelectionChanged: (sel) {
+                    if (sel.isNotEmpty) {
+                      setState(() => _engine = sel.first);
+                    }
+                  },
+                ),
+                const SizedBox(height: 14),
+              ],
               SwitchListTile(
                 key: const Key('custom_api_keys_switch'),
                 contentPadding: EdgeInsets.zero,
                 value: _useCustomKeys,
                 onChanged: (val) => setState(() => _useCustomKeys = val),
                 title: const Text('Use My Own Keys'),
-                subtitle: const Text(
-                  'Removes the 15-minute video limit for longer videos.',
+                subtitle: Text(
+                  widget.initialSettings.hasBuiltInDefaultKeys
+                      ? 'Optional: replace the built-in keys with your own.'
+                      : 'Removes the 15-minute video limit for longer videos.',
                 ),
               ),
               if (_useCustomKeys) ...[
@@ -162,7 +184,7 @@ class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
                   obscureText: _obscureGemini,
                   decoration: InputDecoration(
                     labelText: 'Gemini Key (Optional · Arabic Translation)',
-                    hintText: 'AIza...',
+                    hintText: 'AQ... or AIza...',
                     helperText:
                         'Free at aistudio.google.com · No credit card · Optional',
                     helperMaxLines: 2,

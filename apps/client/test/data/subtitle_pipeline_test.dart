@@ -4,11 +4,14 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hyper_download_client/core/error/app_exception.dart';
+import 'package:hyper_download_client/data/datasources/android/android_method_channel_datasource.dart';
+import 'package:hyper_download_client/data/datasources/android/android_subtitle_post_processor.dart';
 import 'package:hyper_download_client/data/datasources/cloud/cloud_subtitle_api_datasource.dart';
 import 'package:hyper_download_client/data/datasources/local/json_subtitle_settings_local_datasource.dart';
 import 'package:hyper_download_client/data/datasources/windows/windows_tool_paths.dart';
 import 'package:hyper_download_client/data/parsers/whisper_json_parser.dart';
 import 'package:hyper_download_client/data/repositories/subtitle_settings_repository_impl.dart';
+import 'package:hyper_download_client/domain/entities/download_entities.dart';
 import 'package:hyper_download_client/domain/entities/subtitle_entities.dart';
 import 'package:hyper_download_client/domain/entities/subtitle_settings.dart';
 import 'package:hyper_download_client/domain/services/ass_subtitle_renderer.dart';
@@ -129,7 +132,7 @@ void main() {
       expect(ass, isNot(contains('\u202B')));
     });
 
-    test('renders portrait 9:16 ASS script with Arabic text and RTL markers', () {
+    test('renders portrait 9:16 ASS script with Arabic text, RTL markers, and custom font', () {
       const track = SubtitleTrack(
         detectedLanguage: 'ar',
         cues: [
@@ -142,9 +145,15 @@ void main() {
         ],
       );
 
-      final ass = renderer.render(track, videoWidth: 1080, videoHeight: 1920);
+      final ass = renderer.render(
+        track,
+        videoWidth: 1080,
+        videoHeight: 1920,
+        fontName: 'sans-serif',
+      );
       expect(ass, contains('PlayResX: 1080'));
       expect(ass, contains('PlayResY: 1920'));
+      expect(ass, contains('Style: Default,sans-serif,'));
       expect(ass, contains('مرحبا بكم'));
       expect(ass, contains('\u202B'));
       expect(ass, contains('\u202C'));
@@ -854,5 +863,429 @@ void main() {
         expect(waitedDurations, isEmpty);
       },
     );
+
+    test(
+      'hydrates built-in default keys without persisting them and lets user keys replace defaults',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'hyperdl_default_keys_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+
+        final ds = JsonSubtitleSettingsLocalDataSource(
+          directoryOverride: tempDir,
+          defaultGroqApiKey: 'gsk_builtin_default',
+          defaultGeminiApiKey: 'AQ.builtin_default',
+        );
+        final repo = SubtitleSettingsRepositoryImpl(ds);
+
+        // Initial load provides built-in default keys and removes 15-min proxy cap.
+        final initial = await repo.load();
+        expect(initial.hasBuiltInDefaultKeys, isTrue);
+        expect(initial.hasCloudTranscriptionConfig, isTrue);
+        expect(initial.hasCloudTranslationConfig, isTrue);
+        expect(initial.isDurationRestricted, isFalse);
+        expect(initial.effectiveGroqApiKey, 'gsk_builtin_default');
+        expect(initial.effectiveGeminiApiKey, 'AQ.builtin_default');
+
+        // Saving user settings never writes built-in defaults into subtitle_settings.json.
+        await repo.save(
+          initial.copyWith(
+            useCustomApiKeys: true,
+            customGroqApiKey: 'gsk_user_override',
+            customGeminiApiKey: 'AQ.user_override',
+          ),
+        );
+        final savedJson = File(
+          '${tempDir.path}${Platform.pathSeparator}${JsonSubtitleSettingsLocalDataSource.settingsFilename}',
+        ).readAsStringSync();
+        expect(savedJson, isNot(contains('gsk_builtin_default')));
+        expect(savedJson, isNot(contains('AQ.builtin_default')));
+
+        final reloadedWithCustom = await repo.load();
+        expect(reloadedWithCustom.defaultGroqApiKey, 'gsk_builtin_default');
+        expect(reloadedWithCustom.defaultGeminiApiKey, 'AQ.builtin_default');
+        expect(reloadedWithCustom.effectiveGroqApiKey, 'gsk_user_override');
+        expect(reloadedWithCustom.effectiveGeminiApiKey, 'AQ.user_override');
+
+        // Verify HTTP requests route default vs user keys (and Groq-only override).
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        final seenGroqAuths = <String?>[];
+        final seenGeminiKeys = <String?>[];
+        final seenChatAuths = <String?>[];
+
+        server.listen((req) async {
+          await req.drain<void>();
+          if (req.uri.path == '/audio/transcriptions') {
+            seenGroqAuths.add(req.headers.value('authorization'));
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'language': 'en',
+                'segments': [
+                  {'start': 0.0, 'end': 1.0, 'text': 'Hello API'},
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/models/gemini-3.5-flash-lite:generateContent') {
+            seenGeminiKeys.add(req.headers.value('x-goog-api-key'));
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'text': jsonEncode({
+                            'cues': [
+                              {'index': 1, 'text': 'مرحباً API'},
+                            ],
+                          }),
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/chat/completions') {
+            seenChatAuths.add(req.headers.value('authorization'));
+            req.response.statusCode = 200;
+            req.response.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': jsonEncode({
+                        'cues': [
+                          {'index': 1, 'text': 'مرحباً عبر Groq'},
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final audioFile = File('${tempDir.path}${Platform.pathSeparator}a.m4a')
+          ..writeAsBytesSync(const [1, 2, 3, 4]);
+        final baseUrl = 'http://127.0.0.1:${server.port}';
+        final api = CloudSubtitleApiDataSource(
+          groqBaseUrl: baseUrl,
+          geminiBaseUrl: baseUrl,
+        );
+
+        // 1) Default built-in keys active.
+        final defaultTrack = await api.transcribeAudio(
+          audioFile: audioFile,
+          settings: initial,
+          durationSeconds: 30,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        await api.translateTrack(
+          track: defaultTrack,
+          settings: initial,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(seenGroqAuths.last, 'Bearer gsk_builtin_default');
+        expect(seenGeminiKeys.last, 'AQ.builtin_default');
+
+        // 2) User custom keys replace built-in defaults.
+        await api.transcribeAudio(
+          audioFile: audioFile,
+          settings: reloadedWithCustom,
+          durationSeconds: 30,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        await api.translateTrack(
+          track: defaultTrack,
+          settings: reloadedWithCustom,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(seenGroqAuths.last, 'Bearer gsk_user_override');
+        expect(seenGeminiKeys.last, 'AQ.user_override');
+
+        // 3) User custom Groq key only -> uses user's Groq for translation, not built-in Gemini.
+        final groqOnlyCustom = reloadedWithCustom.copyWith(
+          customGeminiApiKey: '',
+        );
+        final groqTranslated = await api.translateTrack(
+          track: defaultTrack,
+          settings: groqOnlyCustom,
+          style: SubtitleTranslationStyle.standardArabic,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(groqTranslated.cues.single.text, 'مرحباً عبر Groq');
+        expect(seenChatAuths.last, 'Bearer gsk_user_override');
+        expect(seenGeminiKeys, hasLength(2));
+
+        // 4) Disabling Use My Own Keys restores built-in defaults.
+        final restored = reloadedWithCustom.copyWith(useCustomApiKeys: false);
+        await api.transcribeAudio(
+          audioFile: audioFile,
+          settings: restored,
+          durationSeconds: 30,
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+        );
+        expect(seenGroqAuths.last, 'Bearer gsk_builtin_default');
+      },
+    );
   });
+
+  group('AndroidSubtitlePostProcessor', () {
+    test('validates missing cloud config and executes probe -> transcribe -> translate -> burn', () async {
+      final tempDir = await Directory.systemTemp.createTemp('hyperdl_android_sub_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final sep = Platform.pathSeparator;
+      final stagedVideo = File('${tempDir.path}${sep}video.mp4')
+        ..writeAsBytesSync(const [1, 2, 3]);
+      final extractedAudio = File('${tempDir.path}${sep}subtitle_audio.m4a');
+
+      final settingsDs = JsonSubtitleSettingsLocalDataSource(
+        directoryOverride: tempDir,
+      );
+      final settingsRepo = SubtitleSettingsRepositoryImpl(settingsDs);
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        await req.drain<void>();
+        if (req.uri.path == '/audio/transcriptions') {
+          req.response.statusCode = 200;
+          req.response.write(jsonEncode({
+            'language': 'en',
+            'words': [
+              {'word': 'Hello', 'start': 0.1, 'end': 0.4},
+              {'word': 'Flutter', 'start': 0.45, 'end': 0.9},
+            ],
+            'segments': [
+              {'start': 0.1, 'end': 0.9, 'text': 'Hello Flutter'},
+            ],
+          }));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/models/gemini-3.5-flash-lite:generateContent') {
+          req.response.statusCode = 200;
+          req.response.write(jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'cues': [
+                          {'index': 1, 'text': 'مرحباً بكم في Flutter'},
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }));
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final fakeAndroidDs = _StubAndroidSubtitleDataSource(
+        extractedAudioFile: extractedAudio,
+        onBurn: (assPath) {
+          final assText = File(assPath).readAsStringSync();
+          expect(assText, contains('Style: Default,sans-serif,'));
+          expect(assText, contains('\u202Bمرحباً بكم في Flutter\u202C'));
+          expect(assText, contains('PlayResX: 1080'));
+          expect(assText, contains('PlayResY: 1920'));
+        },
+      );
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      final cloudApi = CloudSubtitleApiDataSource(
+        groqBaseUrl: baseUrl,
+        geminiBaseUrl: baseUrl,
+        supportsLocalOffline: false,
+      );
+      final processor = AndroidSubtitlePostProcessor(
+        androidDataSource: fakeAndroidDs,
+        settingsRepository: settingsRepo,
+        cloudApi: cloudApi,
+      );
+
+      expect(processor.isSupported, isTrue);
+
+      // Missing credentials throws ToolUnavailableException cleanly.
+      await expectLater(
+        () => processor.validateReadyFor(const SubtitleOptions.translatedArabic()),
+        throwsA(isA<ToolUnavailableException>()),
+      );
+
+      // Enforces 15-min Free Proxy limit before extracting audio.
+      await settingsRepo.save(
+        const SubtitleSettings(
+          enginePreference: SubtitleEnginePreference.cloud,
+          freeProxyBaseUrl: 'https://proxy.example.workers.dev',
+        ),
+      );
+      fakeAndroidDs.probedDurationSeconds = 950.0;
+      await expectLater(
+        () => processor.processVideo(
+          jobId: 'j-cap',
+          inputVideoPath: stagedVideo.path,
+          options: const SubtitleOptions.hardcodedOriginal(),
+          isCancelRequested: () => false,
+          cancelSignal: Completer<void>().future,
+          onProgress: (_) {},
+        ),
+        throwsA(
+          isA<ProcessExecutionException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('15 minutes'),
+              isNot(contains('Local Offline')),
+            ),
+          ),
+        ),
+      );
+      expect(fakeAndroidDs.extractCalled, isFalse);
+
+      // Full custom-key transcription + Standard Arabic translation + burn.
+      await settingsRepo.save(
+        const SubtitleSettings(
+          enginePreference: SubtitleEnginePreference.cloud,
+          useCustomApiKeys: true,
+          customGroqApiKey: 'gsk_android',
+          customGeminiApiKey: 'AIza_android',
+        ),
+      );
+      fakeAndroidDs.probedDurationSeconds = 30.0;
+      final phases = <DownloadPhase>[];
+      final result = await processor.processVideo(
+        jobId: 'j-ok',
+        inputVideoPath: stagedVideo.path,
+        options: const SubtitleOptions.translatedArabic(),
+        isCancelRequested: () => false,
+        cancelSignal: Completer<void>().future,
+        onProgress: (p) => phases.add(p.phase),
+      );
+
+      expect(result.subtitlesBurned, isTrue);
+      expect(
+        result.outputPath,
+        '/storage/emulated/0/HyperDownload/Videos/Subtitled.mp4',
+      );
+      expect(phases, containsAll([
+        DownloadPhase.transcribing,
+        DownloadPhase.translating,
+        DownloadPhase.burningSubtitles,
+      ]));
+      expect(await extractedAudio.exists(), isFalse);
+      expect(await File('${tempDir.path}${sep}subtitles.ass').exists(), isFalse);
+
+      // Video without audio track delegates to finalizeWithoutSubtitles.
+      fakeAndroidDs.hasAudio = false;
+      final noAudioResult = await processor.processVideo(
+        jobId: 'j-noaudio',
+        inputVideoPath: stagedVideo.path,
+        options: const SubtitleOptions.hardcodedOriginal(),
+        isCancelRequested: () => false,
+        cancelSignal: Completer<void>().future,
+        onProgress: (_) {},
+      );
+      expect(noAudioResult.subtitlesBurned, isFalse);
+      expect(fakeAndroidDs.finalizedWithoutSubtitlesCalled, isTrue);
+    });
+  });
+}
+
+class _StubAndroidSubtitleDataSource extends AndroidMethodChannelDataSource {
+  final File extractedAudioFile;
+  final void Function(String assPath) onBurn;
+
+  double probedDurationSeconds = 30.0;
+  bool hasAudio = true;
+  bool extractCalled = false;
+  bool finalizedWithoutSubtitlesCalled = false;
+
+  _StubAndroidSubtitleDataSource({
+    required this.extractedAudioFile,
+    required this.onBurn,
+  });
+
+  @override
+  Future<Map<String, dynamic>> probeVideoForSubtitles({
+    required String jobId,
+    required String videoPath,
+  }) async {
+    return {
+      'width': 1080,
+      'height': 1920,
+      'duration_seconds': probedDurationSeconds,
+      'has_audio': hasAudio,
+    };
+  }
+
+  @override
+  Future<String> extractAudioForSubtitles({
+    required String jobId,
+    required String videoPath,
+    required int bitrateKbps,
+  }) async {
+    extractCalled = true;
+    await extractedAudioFile.writeAsBytes(const [1, 2, 3, 4]);
+    return extractedAudioFile.path;
+  }
+
+  @override
+  Future<Map<String, dynamic>> burnSubtitlesAndExport({
+    required String jobId,
+    required String inputVideoPath,
+    required String assPath,
+    required String statusMessage,
+  }) async {
+    onBurn(assPath);
+    return {
+      'output_path': '/storage/emulated/0/HyperDownload/Videos/Subtitled.mp4',
+      'total_bytes': 99999,
+      'encoder': 'h264_mediacodec',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> finalizeWithoutSubtitles({
+    required String jobId,
+    required String statusMessage,
+  }) async {
+    finalizedWithoutSubtitlesCalled = true;
+    return {
+      'output_path': '/storage/emulated/0/HyperDownload/Videos/Raw.mp4',
+      'total_bytes': 88888,
+    };
+  }
 }

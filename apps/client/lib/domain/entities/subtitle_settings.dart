@@ -13,6 +13,8 @@ class SubtitleSettings extends Equatable {
   final bool useCustomApiKeys;
   final String customGroqApiKey;
   final String customGeminiApiKey;
+  final String defaultGroqApiKey;
+  final String defaultGeminiApiKey;
 
   const SubtitleSettings({
     this.enginePreference = SubtitleEnginePreference.auto,
@@ -20,6 +22,8 @@ class SubtitleSettings extends Equatable {
     this.useCustomApiKeys = false,
     this.customGroqApiKey = '',
     this.customGeminiApiKey = '',
+    this.defaultGroqApiKey = '',
+    this.defaultGeminiApiKey = '',
   });
 
   bool get hasCustomGroqKey =>
@@ -28,14 +32,33 @@ class SubtitleSettings extends Equatable {
   bool get hasCustomGeminiKey =>
       useCustomApiKeys && customGeminiApiKey.trim().isNotEmpty;
 
+  bool get hasDefaultGroqKey => defaultGroqApiKey.trim().isNotEmpty;
+
+  bool get hasDefaultGeminiKey => defaultGeminiApiKey.trim().isNotEmpty;
+
+  bool get hasBuiltInDefaultKeys => hasDefaultGroqKey || hasDefaultGeminiKey;
+
+  String get effectiveGroqApiKey =>
+      hasCustomGroqKey ? customGroqApiKey.trim() : defaultGroqApiKey.trim();
+
+  String get effectiveGeminiApiKey => hasCustomGeminiKey
+      ? customGeminiApiKey.trim()
+      : (hasCustomGroqKey ? '' : defaultGeminiApiKey.trim());
+
   bool get hasProxyUrl => freeProxyBaseUrl.trim().isNotEmpty;
 
-  bool get hasCloudTranscriptionConfig => hasCustomGroqKey || hasProxyUrl;
+  bool get hasCloudTranscriptionConfig =>
+      hasCustomGroqKey || hasDefaultGroqKey || hasProxyUrl;
 
   bool get hasCloudTranslationConfig =>
-      hasCustomGeminiKey || hasCustomGroqKey || hasProxyUrl;
+      hasCustomGeminiKey ||
+      hasCustomGroqKey ||
+      hasDefaultGeminiKey ||
+      hasDefaultGroqKey ||
+      hasProxyUrl;
 
-  bool get isDurationRestricted => !hasCustomGroqKey && hasProxyUrl;
+  bool get isDurationRestricted =>
+      !hasCustomGroqKey && !hasDefaultGroqKey && hasProxyUrl;
 
   SubtitleSettings copyWith({
     SubtitleEnginePreference? enginePreference,
@@ -43,6 +66,8 @@ class SubtitleSettings extends Equatable {
     bool? useCustomApiKeys,
     String? customGroqApiKey,
     String? customGeminiApiKey,
+    String? defaultGroqApiKey,
+    String? defaultGeminiApiKey,
   }) {
     return SubtitleSettings(
       enginePreference: enginePreference ?? this.enginePreference,
@@ -50,6 +75,8 @@ class SubtitleSettings extends Equatable {
       useCustomApiKeys: useCustomApiKeys ?? this.useCustomApiKeys,
       customGroqApiKey: customGroqApiKey ?? this.customGroqApiKey,
       customGeminiApiKey: customGeminiApiKey ?? this.customGeminiApiKey,
+      defaultGroqApiKey: defaultGroqApiKey ?? this.defaultGroqApiKey,
+      defaultGeminiApiKey: defaultGeminiApiKey ?? this.defaultGeminiApiKey,
     );
   }
 
@@ -88,5 +115,7 @@ class SubtitleSettings extends Equatable {
     useCustomApiKeys,
     customGroqApiKey,
     customGeminiApiKey,
+    defaultGroqApiKey,
+    defaultGeminiApiKey,
   ];
 }

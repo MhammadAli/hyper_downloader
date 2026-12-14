@@ -60,6 +60,88 @@ class AndroidMethodChannelDataSource {
   Future<String> resumeDownload(String jobId) =>
       _invokeString('resumeDownload', {'jobId': jobId});
 
+  Future<String?> getAppConfigDirectory() =>
+      _invokeNullableString('getAppConfigDirectory');
+
+  Future<Map<String, dynamic>> probeVideoForSubtitles({
+    required String jobId,
+    required String videoPath,
+  }) async {
+    final raw = await _invokeString('probeVideoForSubtitles', {
+      'jobId': jobId,
+      'videoPath': videoPath,
+    });
+    return _decodeJsonObject(raw);
+  }
+
+  Future<String> extractAudioForSubtitles({
+    required String jobId,
+    required String videoPath,
+    required int bitrateKbps,
+  }) {
+    return _invokeString('extractAudioForSubtitles', {
+      'jobId': jobId,
+      'videoPath': videoPath,
+      'bitrateKbps': bitrateKbps,
+    });
+  }
+
+  Future<void> updateSubtitleProgress({
+    required String jobId,
+    required DownloadPhase phase,
+    double? stageProgress,
+    required String message,
+  }) {
+    final wirePhase = switch (phase) {
+      DownloadPhase.transcribing => 'Transcribing',
+      DownloadPhase.translating => 'Translating',
+      DownloadPhase.burningSubtitles => 'BurningSubtitles',
+      _ => 'Transcribing',
+    };
+    return _invokeVoid('updateSubtitleProgress', {
+      'jobId': jobId,
+      'phase': wirePhase,
+      'stageProgress': stageProgress,
+      'message': message,
+    });
+  }
+
+  Future<Map<String, dynamic>> burnSubtitlesAndExport({
+    required String jobId,
+    required String inputVideoPath,
+    required String assPath,
+    required String statusMessage,
+  }) async {
+    final raw = await _invokeString('burnSubtitlesAndExport', {
+      'jobId': jobId,
+      'inputVideoPath': inputVideoPath,
+      'assPath': assPath,
+      'statusMessage': statusMessage,
+    });
+    return _decodeJsonObject(raw);
+  }
+
+  Future<Map<String, dynamic>> finalizeWithoutSubtitles({
+    required String jobId,
+    required String statusMessage,
+  }) async {
+    final raw = await _invokeString('finalizeWithoutSubtitles', {
+      'jobId': jobId,
+      'statusMessage': statusMessage,
+    });
+    return _decodeJsonObject(raw);
+  }
+
+  Future<void> failSubtitleJob({
+    required String jobId,
+    required String message,
+  }) {
+    return _invokeVoid('failSubtitleJob', {
+      'jobId': jobId,
+      'message': message,
+    });
+  }
+
   Stream<DownloadProgressEvent> watchDownloadProgress() {
     return _downloadProgressChannel.receiveBroadcastStream().map((raw) {
       return AndroidWireCodec.downloadProgressEventFromJson(

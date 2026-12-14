@@ -13,9 +13,11 @@ class AssSubtitleRenderer {
     SubtitleTrack track, {
     int videoWidth = 1920,
     int videoHeight = 1080,
+    String fontName = 'Segoe UI',
   }) {
     final safeWidth = videoWidth > 0 ? videoWidth : 1920;
     final safeHeight = videoHeight > 0 ? videoHeight : 1080;
+    final safeFont = fontName.trim().isNotEmpty ? fontName.trim() : 'Segoe UI';
     final isPortrait = safeHeight > safeWidth;
 
     final fontSize = isPortrait
@@ -44,7 +46,7 @@ class AssSubtitleRenderer {
         'Alignment, MarginL, MarginR, MarginV, Encoding',
       )
       ..writeln(
-        'Style: Default,Segoe UI,$fontSize,&H00FFFFFF,&H000000FF,'
+        'Style: Default,$safeFont,$fontSize,&H00FFFFFF,&H000000FF,'
         '&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,'
         '${outlineWidth.toStringAsFixed(1)},${shadowDepth.toStringAsFixed(1)},'
         '2,$marginH,$marginH,$marginV,1',

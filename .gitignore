@@ -18,3 +18,7 @@ apps/client/android/app/src/main/jniLibs/
 *.m4a
 *.part
 *.ytdl
+
+# Local default subtitle API keys (never commit secrets)
+apps/client/assets/config/subtitle_keys.local.json
+apps/client/lib/keys
